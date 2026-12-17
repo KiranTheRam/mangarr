@@ -226,7 +226,13 @@ export function IssueList({ issues, onChanged, compact = false, ignored = false 
 }) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [reviewing, setReviewing] = useState(false);
-  const [running, setRunning] = useState<{ action: IssueBatchAction; progress: number } | null>(null);
+  // The batch is fixed when it starts: the page refetches every 30 seconds, and
+  // issues fixed mid-batch must not change the counts it reports.
+  const [running, setRunning] = useState<{
+    action: IssueBatchAction;
+    batch: LibraryIssue[];
+    progress: number;
+  } | null>(null);
   const [result, setResult] = useState<IssueBatchResult | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
   // Ids that no longer appear (fixed, rescanned away) simply drop out here.
@@ -245,12 +251,12 @@ export function IssueList({ issues, onChanged, compact = false, ignored = false 
     const batch = selected;
     if (batch.length === 0 || running) return;
     setResult(null);
-    setRunning({ action, progress: 0 });
+    setRunning({ action, batch, progress: 0 });
     try {
       const outcome = await runIssueBatch(batch, action, {
         post: (path, body) => api.post(path, body),
         lookup: currentIssue,
-        onProgress: (progress) => setRunning({ action, progress }),
+        onProgress: (progress) => setRunning({ action, batch, progress }),
       });
       setResult(outcome);
       setSelectedIds(new Set(outcome.skipped.map((skip) => skip.issue.id)));
@@ -265,7 +271,7 @@ export function IssueList({ issues, onChanged, compact = false, ignored = false 
   const busy = running != null;
   return (
     <>
-      {issues.length > 1 && (
+      {(issues.length > 1 || busy) && (
         <div className={`issue-bulk-bar${compact ? " compact" : ""}`}>
           <label className="issue-select-all">
             <input
@@ -279,10 +285,12 @@ export function IssueList({ issues, onChanged, compact = false, ignored = false 
             />
             <span>{count ? `${count} of ${issues.length} selected` : `Select all ${issues.length}`}</span>
           </label>
-          {count > 0 && (
+          {(count > 0 || busy) && (
             <div className="issue-bulk-actions">
               {running && running.action !== "resolve" && (
-                <span role="status">Working {Math.min(running.progress + 1, count)} of {count}…</span>
+                <span role="status">
+                  Working {Math.min(running.progress + 1, running.batch.length)} of {running.batch.length}…
+                </span>
               )}
               {!ignored && (
                 <button className="btn primary sm" disabled={busy} onClick={() => setReviewing(true)}>
@@ -313,7 +321,7 @@ export function IssueList({ issues, onChanged, compact = false, ignored = false 
       ))}
       {reviewing && (
         <BulkAcceptReview
-          issues={selected}
+          issues={running?.batch ?? selected}
           progress={running?.action === "resolve" ? running.progress : null}
           onConfirm={() => void run("resolve")}
           onClose={() => setReviewing(false)}
