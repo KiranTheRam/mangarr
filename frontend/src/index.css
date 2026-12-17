@@ -2805,3 +2805,50 @@ select:not([multiple])[size="1"] {
   .issue-change-grid > svg { transform: rotate(90deg); justify-self: center; }
   .comicinfo-fields { grid-template-columns: 1fr; }
 }
+
+/* Bulk selection on issue lists ------------------------------------------ */
+.issue-card.selectable { grid-template-columns: 18px 34px minmax(0, 1fr) auto; }
+.issue-card.selected { border-color: var(--accent); }
+.issue-select { margin-top: 8px; }
+.issue-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+}
+.issue-bulk-bar.compact { border-width: 1px 0 0; border-radius: 0; padding: 6px 14px; }
+.issue-select-all { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text-dim); cursor: pointer; }
+.issue-bulk-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.issue-bulk-actions [role="status"] { color: var(--text-dim); font-size: 13px; }
+.issue-batch-summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--success);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--success) 10%, transparent);
+  font-size: 13px;
+}
+.issue-batch-summary.partial { border-color: var(--warning, #d89b39); background: color-mix(in srgb, var(--warning, #d89b39) 10%, transparent); }
+.issue-batch-summary ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-dim); }
+.issue-batch-list { list-style: none; margin: 14px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.issue-batch-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.issue-batch-list li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.issue-batch-field { color: var(--text-faint); text-transform: capitalize; }
+.issue-batch-list code { padding: 2px 6px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-subtle); }
+.issue-batch-list code.recommended { color: var(--success); }
+.issue-batch-more { color: var(--text-dim); }
+.series-issues .issue-batch-summary { border-width: 1px 0 0; border-radius: 0; }
+
+@media (max-width: 760px) {
+  .issue-card.selectable { grid-template-columns: 18px 32px minmax(0, 1fr); }
+  .issue-card.selectable .issue-actions { grid-column: 3; }
+}
