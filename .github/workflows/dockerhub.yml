@@ -11,8 +11,17 @@ on:
 env:
   IMAGE_NAME: mangarr
 
+permissions:
+  contents: read
+
 jobs:
+  tests:
+    name: Tests
+    uses: ./.github/workflows/tests.yml
+
   dockerhub:
+    # Publish only after the backend tests and frontend build pass.
+    needs: tests
     runs-on: ubuntu-latest
     permissions:
       contents: read
