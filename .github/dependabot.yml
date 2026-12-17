@@ -32,6 +32,13 @@ updates:
     directory: "/docker"
     schedule:
       interval: "weekly"
+    # Stay on the current Python release line; only digest refreshes of
+    # the pinned tag are proposed. Move to a newer Python by hand.
+    ignore:
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
     open-pull-requests-limit: 5
     groups:
       dependencies:
