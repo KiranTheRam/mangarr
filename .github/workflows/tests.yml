@@ -1,10 +1,10 @@
 name: Tests
 
+# Runs on pull requests. Pushes to main and release tags run these jobs through
+# dockerhub.yml, which publishes the image only after they pass.
 on:
   pull_request:
-  push:
-    branches:
-      - main
+  workflow_call:
 
 permissions:
   contents: read
@@ -59,3 +59,41 @@ jobs:
       - name: Build
         working-directory: frontend
         run: npm run build
+
+  docker:
+    name: Docker image
+    # Pull requests only: on main and tags, dockerhub.yml builds and publishes
+    # the image once the jobs above pass. This catches Dockerfile, base image
+    # and lock file changes, which the jobs above do not install from.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: false
+          load: true
+          tags: mangarr:ci
+          cache-from: type=gha
+
+      - name: Start the image and check /ping
+        run: |
+          docker run -d --name mangarr-ci -p 127.0.0.1:6996:6996 mangarr:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:6996/ping >/dev/null; then
+              echo "Mangarr answered /ping"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs mangarr-ci
+          exit 1

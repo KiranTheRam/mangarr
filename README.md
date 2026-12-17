@@ -242,7 +242,13 @@ npm run dev        # Vite dev server on :5173, proxies API to :6996
 
 Dependabot opens weekly update PRs for backend dependencies, frontend
 dependencies, Docker base images, and GitHub Actions. Each update goes
-through review and CI before merging.
+through review and CI before merging. Dependabot does not propose newer
+Python versions for the Docker image; change those by hand, together with the
+lock file and the CI test matrix.
+
+CI runs the backend tests, builds the frontend, and builds the Docker image
+and checks that it answers `/ping` on every pull request. Pushes to `main` and
+`v*` tags run the same tests first and publish to Docker Hub only if they pass.
 
 Tests:
 
@@ -258,8 +264,9 @@ FastAPI app serves when present.
 `backend/requirements.txt` is the pinned dependency lock file for the backend, which also pins the build backend.
 The Docker image verifies hashes from this lock file and from
 `backend/requirements-pip.txt`, which pins the installer. Local development
-installs (`pip install -e '.[dev]'`) and CI resolve dependencies from the
-ranges in `pyproject.toml`.
+installs (`pip install -e '.[dev]'`) and the CI test jobs resolve dependencies
+from the ranges in `pyproject.toml`; the CI Docker image build installs from the
+lock file.
 
 To refresh the lock file after changing `pyproject.toml` dependencies, run:
 
