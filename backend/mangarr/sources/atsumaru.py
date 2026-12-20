@@ -14,6 +14,7 @@ Pages are WebP for older uploads and AVIF for recent ones; both are kept as
 served (Kavita and Komga read them directly).
 """
 
+import logging
 import re
 from urllib.parse import urljoin
 
@@ -35,6 +36,17 @@ _SEASON_TITLE = re.compile(
     r"(?:season|s)\s*(\d+)\s*$",
     re.IGNORECASE,
 )
+_VOLUME_TITLE = re.compile(r"^\s*vol(?:ume)?\.?\s*\d+\b", re.IGNORECASE)
+_CHAPTER_TITLE = re.compile(r"\b(?:chapter|ch\.?)\s*\d", re.IGNORECASE)
+
+log = logging.getLogger(__name__)
+
+
+def _whole_volume(title: str) -> bool:
+    # Atsumaru puts both chapters and whole books in `chapters`, using the
+    # volume number as `number` for books. SourceChapter.volume means the
+    # containing volume of ONE chapter; it cannot represent a whole book.
+    return bool(_VOLUME_TITLE.match(title) and not _CHAPTER_TITLE.search(title))
 
 
 class AtsumaruSource(DirectSource):
@@ -114,8 +126,12 @@ class AtsumaruSource(DirectSource):
         groups = await self._groups(external_id)
         info = await self._get("/api/manga/info", params={"mangaId": external_id})
         copies: list[tuple[float, int, int, dict]] = []
+        skipped_volumes = 0
         for index, item in enumerate(info.get("chapters") or []):
             if not isinstance(item, dict) or not item.get("id") or not item.get("pageCount"):
+                continue
+            if _whole_volume(str(item.get("title") or "")):
+                skipped_volumes += 1
                 continue
             try:
                 number = float(item["number"])
@@ -123,6 +139,13 @@ class AtsumaruSource(DirectSource):
                 continue
             group_rank = groups.get(item.get("scanId"), (len(groups), ""))[0]
             copies.append((number, group_rank, index, item))
+
+        if skipped_volumes:
+            log.warning(
+                "Atsumaru %s: skipped %d whole-volume release(s); volume numbers "
+                "cannot be matched to chapter downloads",
+                external_id, skipped_volumes,
+            )
 
         # Some mirrors expose both season-local copies ("Chapter 0 S2") and
         # an otherwise-identical zero-based overall run. Normalize both to
@@ -180,13 +203,32 @@ class AtsumaruSource(DirectSource):
         return chapters
 
     async def get_pages(self, chapter_external_id: str) -> list[str]:
+        return self._page_urls(await self._read_chapter(chapter_external_id))
+
+    async def get_pages_for_chapter(self, external_id: str, number: float) -> list[str]:
+        # Listings cannot protect downloads queued before an adapter update,
+        # or an upload whose label changed after it was queued. Check the
+        # reader response before fetching any images or writing a chapter CBZ.
+        chapter = await self._read_chapter(external_id)
+        if _whole_volume(str(chapter.get("title") or "")):
+            raise ValueError(
+                f"Atsumaru returned a whole volume for chapter {number:g}; "
+                "a volume number is not a chapter number"
+            )
+        return self._page_urls(chapter)
+
+    async def _read_chapter(self, chapter_external_id: str) -> dict:
         manga_id, _, chapter_id = chapter_external_id.partition("|")
         data = await self._get(
             "/api/read/chapter", params={"mangaId": manga_id, "chapterId": chapter_id}
         )
+        return data.get("readChapter") or {}
+
+    @staticmethod
+    def _page_urls(chapter: dict) -> list[str]:
         pages = [
             page
-            for page in (data.get("readChapter") or {}).get("pages") or []
+            for page in chapter.get("pages") or []
             if isinstance(page, dict) and page.get("image")
         ]
         pages.sort(key=lambda page: page.get("number") or 0)

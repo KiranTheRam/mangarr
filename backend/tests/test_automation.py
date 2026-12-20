@@ -112,6 +112,60 @@ async def _queued(session):
     return [(d.chapter_id, d.source_name, d.release_group, d.title) for d in rows.scalars()]
 
 
+@pytest.mark.parametrize("has_uncollected_chapter", [False, True])
+async def test_nana_volume_listing_cannot_change_chapter_coverage(
+    db_session, monkeypatch, has_uncollected_chapter,
+):
+    from mangarr.sources.atsumaru import AtsumaruSource
+
+    source = AtsumaruSource()
+
+    async def catalog(path, params=None):
+        if path == "/api/manga/page":
+            return {"mangaPage": {"scanlators": []}}
+        assert path == "/api/manga/info"
+        return {"chapters": [
+            {"id": f"v{n}", "number": n, "title": f"Volume {n}", "pageCount": 190}
+            for n in range(1, 22)
+        ]}
+
+    monkeypatch.setattr(source, "_get", catalog)
+    fallback = ListingSource("other", {81: ["Team"]} if has_uncollected_chapter else {})
+    monkeypatch.setattr(registry, "enabled_direct_sources", lambda _values: [source, fallback])
+    monkeypatch.setitem(registry.DIRECT_SOURCES, "other", fallback)
+    series = await _series(
+        db_session, links=["atsumaru", "other"],
+        chapters=[_chapter(n, volume=2 if n <= 80 else None, downloaded=n <= 80)
+                  for n in range(1, 85)],
+    )
+    # A previous refresh incorrectly claimed Atsumaru served these chapters.
+    for chapter in series.chapters[:21]:
+        chapter.available_sources = "atsumaru"
+    values = _values("atsumaru", "other")
+    cache = {}
+    try:
+        assert await tasks.update_chapters(db_session, series, values, cache) == 0
+        assert await tasks.grab_missing_chapters(
+            db_session, series, values, chapter_cache=cache,
+        ) == int(has_uncollected_chapter)
+    finally:
+        await source._client.aclose()
+
+    assert len(series.chapters) == 84
+    assert all(c.title != f"Volume {c.number:g}" for c in series.chapters)
+    assert all(c.available_sources == ("other" if has_uncollected_chapter and c.number == 81 else "")
+               for c in series.chapters)
+    assert [c.number for c in series.chapters if not c.downloaded] == [81, 82, 83, 84]
+    assert all(c.monitored for c in series.chapters if not c.downloaded)
+    queued = await _queued(db_session)
+    if has_uncollected_chapter:
+        chapter81 = next(c for c in series.chapters if c.number == 81)
+        assert len(queued) == 1
+        assert queued[0][:3] == (chapter81.id, "other", "Team")
+    else:
+        assert queued == []
+
+
 # ------------------------------------------------------------ monitoring
 
 def _chapter(number, volume=None, downloaded=False, **fields):

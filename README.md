@@ -45,6 +45,9 @@ design; it is the automation half of your manga stack.
   - **Atsumaru** (API) — broad archive of manga, manhwa, and manhua. Where
     several groups translated a chapter, the best-rated one is used. Recent
     uploads are AVIF images, which Kavita and Komga read natively.
+    Whole-volume entries are skipped by chapter downloads: a release labeled
+    `Volume 21` does not prove that it contains chapter 21. Existing volume
+    archives can be adopted with **Scan Disk** and mapped through **Files**.
   - **Asura Scans** (API) — Korean/Chinese webtoons and manhwa (not Japanese
     manga). Skips locked early-access (premium) chapters automatically.
   - **Toonily** (scraper, opt-in) — English manhwa, including mature content.
