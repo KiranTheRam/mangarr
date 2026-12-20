@@ -1309,3 +1309,27 @@ async def test_volume_recovery_after_process_interruption(db_session, book_serie
     assert not original.exists()
     assert await tasks._recover_direct_install(db_session, job)
     assert original.read_bytes() == data and not backup.exists() and not path.exists()
+
+
+async def test_retry_checks_entire_volume_coverage_in_both_directions(db_session, book_series):
+    from mangarr.api.queue import retry_failed_download
+
+    series, settings, _ = book_series
+    await tasks.grab_missing_chapters(db_session, series, settings)
+    book = await db_session.scalar(select(Download))
+    ch = next(c for c in series.chapters if c.number == 80)
+    single = Download(series_id=series.id, chapter_id=ch.id, kind=DownloadKind.DIRECT,
+                      source_name="other", payload="eighty", status=DownloadStatus.FAILED)
+    db_session.add(single)
+    await db_session.commit()
+    with pytest.raises(HTTPException, match="active volume"):
+        await retry_failed_download(single.id, db_session)
+    book.status = DownloadStatus.FAILED
+    await db_session.commit()
+    await retry_failed_download(single.id, db_session)
+    with pytest.raises(HTTPException, match="already covers"):
+        await retry_failed_download(book.id, db_session)
+    single.status = DownloadStatus.FAILED
+    await db_session.commit()
+    await retry_failed_download(book.id, db_session)
+    assert book.status == DownloadStatus.QUEUED

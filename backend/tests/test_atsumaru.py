@@ -18,6 +18,7 @@ async def test_whole_volumes_are_not_advertised_as_chapters():
         # Nana's 21 books use volume numbers in the API's chapter field.
         *[{"id": f"v{n}", "number": n, "title": f"Volume {n}", "pageCount": 190}
           for n in range(1, 22)],
+        {"id": "fraction", "number": 2, "title": "Volume 2.5", "pageCount": 101},
         {"id": "short", "number": 2, "title": "Vol. 2 - Afterword", "pageCount": 190},
         # A chapter labeled with its containing volume is still a chapter.
         {"id": "range", "number": 9, "title": "Vol. 9 Ch. 22-24", "pageCount": 133},

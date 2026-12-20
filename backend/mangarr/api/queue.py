@@ -170,6 +170,30 @@ async def _queue_series(session: AsyncSession, series_id: int | None) -> Series 
     return series
 
 
+async def _check_book_conflict(session: AsyncSession, chapter: Chapter) -> None:
+    books = await session.scalars(select(Download.direct_volume).where(
+        Download.series_id == chapter.series_id, Download.status.in_(ACTIVE),
+        Download.direct_volume.is_not(None),
+    ))
+    if any(chapter.number in book["chapters"] or str(chapter.id) in book.get("originals", {})
+           for book in books if book):
+        raise HTTPException(409, "An active volume already covers this chapter")
+
+
+async def _check_volume_targets(
+    session: AsyncSession, series: Series, number: int, targets: list[Chapter],
+) -> None:
+    if not series.root_folder or volume_path(series, number).exists():
+        raise HTTPException(409, "Volume destination unavailable. Scan the series folder first.")
+    ids = {c.id for c in targets}
+    active = await session.scalars(select(Download).where(
+        Download.series_id == series.id, Download.status.in_(ACTIVE),
+    ))
+    if any(d.chapter_id is None or d.chapter_id in ids or
+           (d.direct_volume and d.direct_volume["number"] == number) for d in active):
+        raise HTTPException(409, "A download already covers this volume")
+
+
 @router.post("/queue/{download_id}/retry", response_model=QueueItemOut)
 async def retry_failed_download(
     download_id: int, session: AsyncSession = Depends(get_session)
@@ -216,9 +240,32 @@ async def retry_failed_download(
             if chapter is None:
                 raise HTTPException(409, "This download has no chapter to verify")
             await _verify_direct_availability(dl.source_name, dl.payload, chapter.number)
+        if series is not None and chapter is not None:
+            async with series_lock(series.id):
+                series = await _queue_series(session, dl.series_id)
+                await session.refresh(dl)
+                if dl.status != DownloadStatus.FAILED:
+                    raise HTTPException(409, "Download has already been retried")
+                if book := dl.direct_volume:
+                    series = await _load_series(session, series.id, refresh=True)
+                    if series is None:
+                        raise HTTPException(404, "Series not found")
+                    targets = [ch for ch in volume_gaps(series, book["number"])
+                               if ch.number in book["chapters"]]
+                    if len(targets) != len(book["chapters"]) or chapter not in targets:
+                        raise HTTPException(409, "Volume coverage changed. Search again.")
+                    if not dl.direct_install:
+                        await _check_volume_targets(session, series, book["number"], targets)
+                else:
+                    await _check_book_conflict(session, chapter)
+                dl.status = DownloadStatus.QUEUED
+                return await _commit_retry(session, dl, series)
         await _queue_series(session, dl.series_id)
         dl.status = DownloadStatus.QUEUED
+    return await _commit_retry(session, dl, series)
 
+
+async def _commit_retry(session: AsyncSession, dl: Download, series: Series | None) -> QueueItemOut:
     dl.progress = 0.0
     dl.error = ""
     dl.transient_error = False
@@ -261,14 +308,7 @@ async def _grab_volume(session: AsyncSession, body: GrabIn, values: dict[str, st
         targets = volume_gaps(series, book.number)
         if {c.id for c in targets} != set(body.covered_chapter_ids):
             raise HTTPException(409, "Volume coverage changed. Search again.")
-        if volume_path(series, book.number).exists():
-            raise HTTPException(409, "This volume already exists. Scan the series folder first.")
-        active = await session.scalars(select(Download).where(
-            Download.series_id == series.id, Download.status.in_(ACTIVE),
-        ))
-        if any(d.chapter_id is None or d.chapter_id in body.covered_chapter_ids or
-               (d.direct_volume and d.direct_volume["number"] == book.number) for d in active):
-            raise HTTPException(409, "A download already covers this volume")
+        await _check_volume_targets(session, series, book.number, targets)
         dl = enqueue_volume(session, series, book, targets, link.external_id,
                             prefer=prefer_complete_volumes(series, values))
         await session.commit()
@@ -290,13 +330,7 @@ async def grab(body: GrabIn, session: AsyncSession = Depends(get_session)):
         await _verify_direct_availability(body.source_name, body.external_id, chapter.number)
         async with series_lock(chapter.series_id):
             series = await _queue_series(session, chapter.series_id)
-            books = await session.scalars(select(Download.direct_volume).where(
-                Download.series_id == series.id, Download.status.in_(ACTIVE),
-                Download.direct_volume.is_not(None),
-            ))
-            if any(chapter.number in book["chapters"] or str(chapter.id) in book.get("originals", {})
-                   for book in books if book):
-                raise HTTPException(409, "An active volume already covers this chapter")
+            await _check_book_conflict(session, chapter)
             dl = await enqueue_direct(
                 session, series, chapter, body.source_name, body.external_id, group=body.group
             )

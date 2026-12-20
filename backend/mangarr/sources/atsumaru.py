@@ -50,6 +50,10 @@ def _book_label(title: str) -> int | None:
     chapter = _CHAPTER_TITLE.search(title)
     if chapter and not _RANGE.match(title, chapter.end()):
         return None
+    # Whole-number volumes only. Never truncate a fractional book into
+    # the previous one, even when the provider index is an integer.
+    if re.match(r"\.\d", title[match.end():]):
+        return 0
     return int(match[1])
 
 
