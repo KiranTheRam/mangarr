@@ -5,16 +5,21 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..automation import prefer_complete_volumes, volume_gaps
 from ..db import get_session
 from ..download.qbittorrent import QbtClient
 from ..jobs.tasks import (
     REMOVED_BY_USER,
     DownloadCancelled,
+    _load_series,
     enqueue_direct,
     enqueue_torrent,
+    enqueue_volume,
     failed_grab_blocks,
     magnet_btih_hex,
+    series_lock,
     submit_torrent,
+    volume_path,
 )
 from ..models import (
     Chapter,
@@ -26,6 +31,7 @@ from ..models import (
 )
 from ..schemas import GrabIn, HistoryOut, QueueItemOut, QueueRemoveIn, QueueRemoveOut
 from ..sources import registry
+from ..sources.base import SourceVolume, list_releases
 
 log = logging.getLogger(__name__)
 
@@ -164,6 +170,30 @@ async def _queue_series(session: AsyncSession, series_id: int | None) -> Series 
     return series
 
 
+async def _check_book_conflict(session: AsyncSession, chapter: Chapter) -> None:
+    books = await session.scalars(select(Download.direct_volume).where(
+        Download.series_id == chapter.series_id, Download.status.in_(ACTIVE),
+        Download.direct_volume.is_not(None),
+    ))
+    if any(chapter.number in book["chapters"] or str(chapter.id) in book.get("originals", {})
+           for book in books if book):
+        raise HTTPException(409, "An active volume already covers this chapter")
+
+
+async def _check_volume_targets(
+    session: AsyncSession, series: Series, number: int, targets: list[Chapter],
+) -> None:
+    if not series.root_folder or volume_path(series, number).exists():
+        raise HTTPException(409, "Volume destination unavailable. Scan the series folder first.")
+    ids = {c.id for c in targets}
+    active = await session.scalars(select(Download).where(
+        Download.series_id == series.id, Download.status.in_(ACTIVE),
+    ))
+    if any(d.chapter_id is None or d.chapter_id in ids or
+           (d.direct_volume and d.direct_volume["number"] == number) for d in active):
+        raise HTTPException(409, "A download already covers this volume")
+
+
 @router.post("/queue/{download_id}/retry", response_model=QueueItemOut)
 async def retry_failed_download(
     download_id: int, session: AsyncSession = Depends(get_session)
@@ -210,9 +240,32 @@ async def retry_failed_download(
             if chapter is None:
                 raise HTTPException(409, "This download has no chapter to verify")
             await _verify_direct_availability(dl.source_name, dl.payload, chapter.number)
+        if series is not None and chapter is not None:
+            async with series_lock(series.id):
+                series = await _queue_series(session, dl.series_id)
+                await session.refresh(dl)
+                if dl.status != DownloadStatus.FAILED:
+                    raise HTTPException(409, "Download has already been retried")
+                if book := dl.direct_volume:
+                    series = await _load_series(session, series.id, refresh=True)
+                    if series is None:
+                        raise HTTPException(404, "Series not found")
+                    targets = [ch for ch in volume_gaps(series, book["number"])
+                               if ch.number in book["chapters"]]
+                    if len(targets) != len(book["chapters"]) or chapter not in targets:
+                        raise HTTPException(409, "Volume coverage changed. Search again.")
+                    if not dl.direct_install:
+                        await _check_volume_targets(session, series, book["number"], targets)
+                else:
+                    await _check_book_conflict(session, chapter)
+                dl.status = DownloadStatus.QUEUED
+                return await _commit_retry(session, dl, series)
         await _queue_series(session, dl.series_id)
         dl.status = DownloadStatus.QUEUED
+    return await _commit_retry(session, dl, series)
 
+
+async def _commit_retry(session: AsyncSession, dl: Download, series: Series | None) -> QueueItemOut:
     dl.progress = 0.0
     dl.error = ""
     dl.transient_error = False
@@ -230,20 +283,57 @@ async def retry_failed_download(
     return out
 
 
+async def _grab_volume(session: AsyncSession, body: GrabIn, values: dict[str, str]) -> Download:
+    if (not body.series_id or not body.source_name or not body.external_id
+            or not body.covered_chapter_ids or body.chapter_id is not None or body.magnet):
+        raise HTTPException(422, "Select a complete volume result from release search")
+    src = registry.DIRECT_SOURCES.get(body.source_name)
+    if src is None or values.get(f"source_{src.name}_enabled") != "true":
+        raise HTTPException(409, "Volume source is unavailable")
+    async with series_lock(body.series_id):
+        series = await _load_series(session, body.series_id)
+        if series is None:
+            raise HTTPException(404, "Series not found")
+        link = next((x for x in series.source_links if x.source_name == src.name), None)
+        if not link or not series.root_folder:
+            raise HTTPException(409, "A linked source and library folder are required")
+        try:
+            releases = await list_releases(src, link.external_id)
+        except Exception as exc:
+            raise HTTPException(502, "Could not verify the volume listing") from exc
+        book = next((r for r in releases if isinstance(r, SourceVolume)
+                     and r.external_id == body.external_id and r.number == body.volume_number), None)
+        if book is None:
+            raise HTTPException(409, "Volume no longer listed for this series")
+        targets = volume_gaps(series, book.number)
+        if {c.id for c in targets} != set(body.covered_chapter_ids):
+            raise HTTPException(409, "Volume coverage changed. Search again.")
+        await _check_volume_targets(session, series, book.number, targets)
+        dl = enqueue_volume(session, series, book, targets, link.external_id,
+                            prefer=prefer_complete_volumes(series, values))
+        await session.commit()
+        return dl
+
+
 @router.post("/queue/grab", response_model=QueueItemOut, status_code=201)
 async def grab(body: GrabIn, session: AsyncSession = Depends(get_session)):
     values = await registry.apply_settings(session)
 
-    if body.chapter_id is not None and body.source_name and body.external_id:
+    if body.volume_number is not None:
+        dl = await _grab_volume(session, body, values)
+        series = await _queue_series(session, body.series_id)
+    elif body.chapter_id is not None and body.source_name and body.external_id:
         chapter = await session.get(Chapter, body.chapter_id)
         if chapter is None or chapter.excluded:
             raise HTTPException(404, "Chapter not found")
         await _queue_series(session, chapter.series_id)
         await _verify_direct_availability(body.source_name, body.external_id, chapter.number)
-        series = await _queue_series(session, chapter.series_id)
-        dl = await enqueue_direct(
-            session, series, chapter, body.source_name, body.external_id, group=body.group
-        )
+        async with series_lock(chapter.series_id):
+            series = await _queue_series(session, chapter.series_id)
+            await _check_book_conflict(session, chapter)
+            dl = await enqueue_direct(
+                session, series, chapter, body.source_name, body.external_id, group=body.group
+            )
     elif body.magnet:
         if values["qbittorrent_enabled"] != "true":
             raise HTTPException(400, "qBittorrent is not enabled in settings")
@@ -268,13 +358,16 @@ async def grab(body: GrabIn, session: AsyncSession = Depends(get_session)):
 
 
 @router.get("/history", response_model=list[HistoryOut])
-async def get_history(limit: int = 100, session: AsyncSession = Depends(get_session)):
-    result = await session.execute(
+async def get_history(
+    limit: int = 100, session: AsyncSession = Depends(get_session), series_id: int | None = None,
+):
+    query = (
         select(HistoryEvent, Series.title)
         .outerjoin(Series, HistoryEvent.series_id == Series.id)
-        .order_by(HistoryEvent.id.desc())
-        .limit(limit)
     )
+    if series_id is not None:
+        query = query.where(HistoryEvent.series_id == series_id)
+    result = await session.execute(query.order_by(HistoryEvent.id.desc()).limit(limit))
     items = []
     for ev, series_title in result.all():
         out = HistoryOut.model_validate(ev)

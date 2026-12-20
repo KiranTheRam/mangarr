@@ -177,10 +177,9 @@ def release_matches_series(release_title: str, series: Series) -> bool:
         compact_length = len(alias.replace(" ", ""))
         if compact_length < 3:
             continue
-        if compact_length == 3:
-            if re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", release):
-                return True
-        elif alias in release:
+        # normalize_title leaves only ASCII words separated by spaces.
+        # A substring can be a completely different series (Nana / Nanatsu).
+        if f" {alias} " in f" {release} ":
             return True
     return False
 

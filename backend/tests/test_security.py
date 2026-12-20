@@ -529,3 +529,10 @@ async def test_qbt_redirect_remains_a_failed_request(respx_mock):
 def test_password_length_without_composition_requirements(password, expected):
     assert browser_setup.valid_password(password, password) is expected
     assert not browser_setup.valid_password(password, password + "x")
+
+
+def test_openapi_declares_api_key_authentication():
+    schema = api.openapi()
+    scheme = schema["components"]["securitySchemes"]["APIKeyHeader"]
+    assert scheme == {"type": "apiKey", "in": "header", "name": "X-Api-Key"}
+    assert schema["paths"]["/series"]["get"]["security"] == [{"APIKeyHeader": []}]

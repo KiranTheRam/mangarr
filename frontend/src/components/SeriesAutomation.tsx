@@ -110,6 +110,7 @@ export function AutomationModal({
   const [blockedGroups, setBlockedGroups] = useState(series.blocked_groups.join("\n"));
   const [upgrades, setUpgrades] = useState(series.upgrades_enabled);
   const [cutoff, setCutoff] = useState(series.upgrade_cutoff);
+  const [preferVolumes, setPreferVolumes] = useState(series.prefer_complete_volumes);
   const [mergeVolumes, setMergeVolumes] = useState(series.merge_volumes);
   const [searchTitle, setSearchTitle] = useState(series.search_title || "");
   const [searchTemplates, setSearchTemplates] = useState(series.search_templates || "");
@@ -142,6 +143,8 @@ export function AutomationModal({
         blocked_groups: linesOf(blockedGroups),
         upgrades_enabled: upgrades,
         upgrade_cutoff: cutoff,
+        ...(preferVolumes !== series.prefer_complete_volumes
+          ? { prefer_complete_volumes: preferVolumes } : {}),
         merge_volumes: mergeVolumes,
         search_title: searchTitle,
         search_templates: searchTemplates,
@@ -336,6 +339,19 @@ export function AutomationModal({
 
       <div className="automation-section">
         <h4>Volumes</h4>
+        <div className="form-row">
+          <label htmlFor="prefer-volumes">Prefer complete volumes</label>
+          <select id="prefer-volumes" value={preferVolumes == null ? "" : String(preferVolumes)}
+            onChange={(e) => setPreferVolumes(e.target.value === "" ? null : e.target.value === "true")}>
+            <option value="">Use global setting ({series.global_prefer_complete_volumes ? "on" : "off"})</option>
+            <option value="true">On — volumes first</option>
+            <option value="false">Off — chapters first</option>
+          </select>
+        </div>
+        <p className="form-hint">
+          Prefer mapped books when grabbing missing chapters. Verified duplicate chapter files
+          move to the recovery folder for the period set in Media Management.
+        </p>
         <div className="form-row">
           <label>Merge finished volumes</label>
           <Toggle label="Merge finished volumes" on={mergeVolumes} onChange={setMergeVolumes} />

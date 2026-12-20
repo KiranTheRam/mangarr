@@ -5,7 +5,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from ..db import session_scope
 from .. import settings_service
 from ..import_lists import sync_all_lists
-from .tasks import monitor_all, process_direct_queue, recover_interrupted_downloads, sync_qbittorrent
+from .tasks import expire_recycled_chapters, monitor_all, process_direct_queue, recover_interrupted_downloads, sync_qbittorrent
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +58,10 @@ async def start() -> None:
     scheduler.add_job(
         sync_all_lists, "interval", hours=list_hours,
         id="import_lists", max_instances=1, coalesce=True,
+    )
+    scheduler.add_job(
+        expire_recycled_chapters, "interval", hours=24,
+        id="volume_recovery", max_instances=1, coalesce=True,
     )
     scheduler.start()
     log.info("Scheduler started (monitor every %d min)", interval)

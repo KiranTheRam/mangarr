@@ -10,9 +10,10 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import TypeVar
 
 from .models import Chapter, Series, SeriesStatus
-from .sources.base import SourceChapter
+from .sources.base import SourceChapter, SourceVolume, is_volume_release
 
 # all          every chapter
 # missing      chapters without a file when the mode is applied, plus new ones
@@ -161,11 +162,14 @@ def group_is_blocked(group: str, blocked: Iterable[str]) -> bool:
     return bool(release_keys & blocked_keys)
 
 
+Release = TypeVar("Release", SourceChapter, SourceVolume)
+
+
 def select_group_variants(
-    chapters: Sequence[SourceChapter],
+    chapters: Sequence[Release],
     preferred: Sequence[str] = (),
     blocked: Sequence[str] = (),
-) -> list[SourceChapter]:
+) -> list[Release]:
     """One release per chapter number from a source listing that may carry
     several scanlation groups' copies. Sources list variants in their own
     preference order, so without preferences the first variant wins (the
@@ -180,8 +184,10 @@ def select_group_variants(
         for name in blocked
         for key in _group_match_keys(name, include_parts=False)
     }
-    best: dict[float, tuple[tuple[int, int], SourceChapter]] = {}
+    best: dict[float, tuple[tuple[int, int], Release]] = {}
     for index, sc in enumerate(chapters):
+        if not isinstance(sc, SourceVolume) and is_volume_release(sc.title):
+            continue
         release_keys = _group_match_keys(sc.group, include_parts=True)
         if release_keys & blocked_keys:
             continue
@@ -193,10 +199,30 @@ def select_group_variants(
     return sorted((sc for _, sc in best.values()), key=lambda sc: sc.number)
 
 
-def select_for_series(chapters: Sequence[SourceChapter], series: Series) -> list[SourceChapter]:
+def select_for_series(chapters: Sequence[Release], series: Series) -> list[Release]:
     return select_group_variants(
         chapters, split_lines(series.preferred_groups), split_lines(series.blocked_groups)
     )
+
+
+def prefer_complete_volumes(series: Series, values: dict[str, str]) -> bool:
+    if series.prefer_complete_volumes is not None:
+        return series.prefer_complete_volumes
+    return values.get("prefer_complete_volumes") == "true"
+
+
+def confirmed_volume(ch: Chapter, number: int) -> bool:
+    return (ch.volume == number and not ch.excluded
+            and (ch.volume_locked or ch.volume_source in {"manual", "viz", "wikipedia"}))
+
+
+def volume_gaps(series: Series, number: int) -> list[Chapter]:
+    """Only explicit, independently mapped chapters can justify a whole book.
+    Never extrapolate from page count, the book index or disk distribution."""
+    return sorted((
+        ch for ch in series.chapters
+        if confirmed_volume(ch, number) and not ch.downloaded and not ch.file_path
+    ), key=lambda ch: ch.number)
 
 
 # --------------------------------------------------------------- upgrades
@@ -284,7 +310,7 @@ def mergeable_volumes(
         if all(
             c.downloaded and c.file_path and c.id not in busy_chapter_ids
             and c.file_path not in shared
-            and c.file_source and c.file_source != MERGED_FILE_SOURCE
+            and c.file_source and c.file_source != MERGED_FILE_SOURCE and not c.file_source.endswith(":volume")
             and Path(c.file_path).suffix.lower() == ".cbz"
             for c in members
         ):

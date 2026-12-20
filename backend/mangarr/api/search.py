@@ -9,14 +9,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from .. import settings_service
-from ..automation import select_for_series
+from ..automation import select_for_series, volume_gaps
 from ..db import get_session
 from ..metadata.anilist import provider as anilist
 from ..metadata.mangaupdates import provider as mangaupdates
 from ..models import Chapter, Series
 from ..schemas import MetadataResult, ReleaseOut
 from ..sources import registry
-from ..sources.base import DirectSource
+from ..sources.base import DirectSource, SourceVolume, is_volume_release, list_releases
+from ..torrent_selection import release_matches_series
 from ..titles import (
     compute_title_variants,
     matched_alias,
@@ -209,16 +210,43 @@ async def search_releases(
         )
         for external_id, _title, _url in source_ids:
             try:
-                source_chapters = await src.list_chapters(external_id)
+                catalog = await list_releases(src, external_id)
             except Exception as exc:
                 log.warning("chapter list failed on %s for %r: %r", src.name, external_id, exc)
                 continue
+            source_chapters = [sc for sc in catalog if not isinstance(sc, SourceVolume)]
+            # Books require an established series link. A fuzzy search hit
+            # is not enough to claim multiple chapters in one operation.
+            if link is not None:
+                for book in catalog:
+                    if not isinstance(book, SourceVolume):
+                        continue
+                    gaps = volume_gaps(series, book.number)
+                    if not gaps or (selected is not None and not any(ch.number in selected for ch in gaps)):
+                        # Show uncertain matches so a user can correct the
+                        # mapping. Never offer guessed ownership to the queue.
+                        if not any(c.volume == book.number and not c.downloaded
+                                   for c in (selected or local_chapters).values()):
+                            continue
+                        gaps = []
+                        coverage = "Confirm chapter mapping before grabbing"
+                    else:
+                        coverage = "Missing chapters " + ", ".join(f"{ch.number:g}" for ch in gaps)
+                    out.append(ReleaseOut(
+                        kind="volume", source_name=src.name, external_id=book.external_id,
+                        title=f"{series.title} - Volume {book.number} ({book.page_count} pages)"
+                              f" · {coverage}" + (f" [{book.group}]" if book.group else ""),
+                        volume_number=book.number, covered_chapter_ids=[ch.id for ch in gaps],
+                        group=book.group, url=book.url,
+                    ))
             if selected is None:
                 # the open-ended search shows the release a grab would take;
                 # a scoped one lists every group's copy to choose from
                 source_chapters = select_for_series(source_chapters, series)
             candidates = []
             for sc in source_chapters:
+                if selected is not None and is_volume_release(sc.title):
+                    continue
                 if (src.name, sc.external_id) in direct_seen:
                     continue
                 if selected is not None:
@@ -304,6 +332,7 @@ async def search_releases(
                             kind="torrent",
                             source_name=t.source_name,
                             title=t.title,
+                            title_matches_series=release_matches_series(t.title, series),
                             magnet=t.magnet,
                             url=t.url,
                             size_bytes=t.size_bytes,

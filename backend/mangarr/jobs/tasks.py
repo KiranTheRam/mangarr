@@ -26,14 +26,17 @@ from ..automation import (
     MERGED_FILE_SOURCE,
     apply_monitor_mode,
     chapter_is_wanted,
+    confirmed_volume,
     finished_and_complete,
     is_upgrade,
     mergeable_volumes,
     needs_threshold_resolution,
+    prefer_complete_volumes,
     select_for_series,
     split_lines,
     split_names,
     upgrade_candidates,
+    volume_gaps,
 )
 from ..chapter_metadata import (
     apply_metadata_rows,
@@ -47,6 +50,7 @@ from ..download.images import ImageOptimization
 from ..download.qbittorrent import QbtClient
 from ..download.torrent import magnet_btih_hex
 from ..filename import parse_filename
+from ..library import volume_recovery
 from ..library.archive_members import ArchiveVersion, archive_version
 from ..library.importer import import_torrent_payload
 from ..library.matcher import (
@@ -64,6 +68,7 @@ from ..models import (
     DownloadKind,
     DownloadStatus,
     HistoryEvent,
+    RecycledChapter,
     RootFolder,
     Series,
     SeriesFolder,
@@ -71,7 +76,7 @@ from ..models import (
     SeriesStatus,
 )
 from ..sources import registry
-from ..sources.base import DirectSource, SourceChapter
+from ..sources.base import DirectSource, SourceChapter, SourceVolume, is_volume_release, list_releases
 from ..titles import (
     alternate_titles,
     compute_title_variants,
@@ -144,7 +149,7 @@ DIRECT_STALL_TIMEOUT = timedelta(minutes=15)
 
 # one monitor/refresh pass fetches each source's chapter list once and shares
 # it between update_chapters() and grab_missing_chapters()
-ChapterListCache = dict[tuple[str, str], list[SourceChapter]]
+ChapterListCache = dict[tuple[str, str], list[SourceChapter | SourceVolume]]
 
 # a source that just failed with a transient error (down, timing out,
 # rate-limiting us) is left alone for a few minutes instead of being asked
@@ -196,11 +201,11 @@ async def _raise_if_download_removed(session: AsyncSession, download_id: int) ->
         raise DownloadCancelled(REMOVED_BY_USER)
 
 
-async def _list_chapters_cached(
+async def _list_releases_cached(
     src: DirectSource, external_id: str, cache: ChapterListCache | None,
     series: Series,
-) -> list[SourceChapter]:
-    """A source's chapter listing, one release per chapter number: `series`
+) -> tuple[list[SourceChapter], list[SourceVolume]]:
+    """A source's mixed listing, choosing chapters and volumes separately. `series`
     applies its scanlation-group preferences (the cache keeps every group's
     copy, so the selection never leaks between series). A source that is
     cooling down is skipped even when its listing is cached: a volume-map or
@@ -212,13 +217,16 @@ async def _list_chapters_cached(
         chapters = cache[key]
     else:
         try:
-            chapters = await src.list_chapters(external_id)
+            chapters = await list_releases(src, external_id)
         except Exception as exc:
             _note_source_failure(src.name, exc)
             raise
         if cache is not None:
             cache[key] = chapters
-    return select_for_series(chapters, series)
+    return (
+        select_for_series([r for r in chapters if not isinstance(r, SourceVolume)], series),
+        select_for_series([r for r in chapters if isinstance(r, SourceVolume)], series),
+    )
 
 
 # ---------------------------------------------------------------- metadata
@@ -411,6 +419,17 @@ async def link_sources(
 
 # ------------------------------------------------------------- chapter sync
 
+def _unconfirmed_volume(series: Series, volume: int | None, source: str) -> bool:
+    """A community label beyond a paused/closed series' published run may
+    mean 'next volume'. Leave the chapter available independently."""
+    return (
+        source in {"mangadex", "mangaupdates", "disk-inferred"}
+        and series.status in (SeriesStatus.HIATUS, SeriesStatus.FINISHED, SeriesStatus.CANCELLED)
+        and bool(series.total_volumes) and volume is not None
+        and volume > series.total_volumes
+    )
+
+
 async def update_chapters(
     session: AsyncSession, series: Series, values: dict[str, str],
     chapter_cache: ChapterListCache | None = None,
@@ -419,6 +438,14 @@ async def update_chapters(
     # Keep excluded rows in this lookup as tombstones: sources may continue to
     # advertise them, but refreshes must neither recreate nor mutate them.
     existing = {c.number: c for c in series.chapters}
+    for ch in existing.values():
+        if ch.excluded:
+            continue
+        if ch.title_source == "atsumaru" and not ch.title_locked and is_volume_release(ch.title):
+            ch.title = ch.title_source = ""
+        if (not ch.downloaded and not ch.file_path and not ch.volume_locked
+                and _unconfirmed_volume(series, ch.volume, ch.volume_source)):
+            ch.volume, ch.volume_source = None, ""
     added = 0
     links = {sl.source_name: sl for sl in series.source_links}
     enabled_sources = registry.enabled_direct_sources(values)
@@ -430,6 +457,7 @@ async def update_chapters(
         src.name for src in enabled_sources if getattr(src, "requires_chapter_verification", False)
     }
     claimable_sources = linked_sources - unverified_sources
+    volume_sources: dict[int, set[str]] = defaultdict(set)
     unverified_numbers: set[float] = set()
     availability = {
         number: {
@@ -445,7 +473,7 @@ async def update_chapters(
         if link is None:
             continue
         try:
-            source_chapters = await _list_chapters_cached(
+            source_chapters, books = await _list_releases_cached(
                 src, link.external_id, chapter_cache, series
             )
         except SourceCoolingDown as exc:
@@ -459,26 +487,27 @@ async def update_chapters(
         # above deliberately preserves the last known state instead.
         for source_names in availability.values():
             source_names.discard(src.name)
+        if src.name in claimable_sources:
+            for book in books:
+                volume_sources[book.number].add(src.name)
         for sc in source_chapters:
             ch = existing.get(sc.number)
+            volume = None if _unconfirmed_volume(series, sc.volume, sc.source_name) else sc.volume
             if ch is None:
                 ch = Chapter(
                     number=sc.number,
                     monitored=chapter_is_wanted(series, sc.number),
                 )
-                apply_volume(ch, sc.volume, sc.source_name)
-                apply_title(ch, sc.title, sc.source_name, series.title)
                 # append via the relationship so series.chapters is current for
                 # the scan/backfill later in this same pass
                 series.chapters.append(ch)
                 existing[sc.number] = ch
                 availability[sc.number] = set()
                 added += 1
-            else:
-                if ch.excluded:
-                    continue
-                apply_volume(ch, sc.volume, sc.source_name)
-                apply_title(ch, sc.title, sc.source_name, series.title)
+            elif ch.excluded:
+                continue
+            apply_volume(ch, volume, sc.source_name)
+            apply_title(ch, sc.title, sc.source_name, series.title)
             if src.name in claimable_sources:
                 availability.setdefault(sc.number, set()).add(src.name)
             elif src.name in linked_sources:
@@ -551,11 +580,27 @@ async def update_chapters(
             log.warning("chapter metadata failed on %s for %r: %s", src.name, series.title, rows)
             _note_source_failure(src.name, rows)
             continue
+        # Official, explicitly numbered chapters can precede the first
+        # downloadable chapter (e.g. 0.1–0.3 in a prologue volume), or be
+        # the only chapter list when every mirror offers volume packs.
+        if src.name == "viz":
+            for row in rows:
+                if (row.number is None or row.number <= 0 or row.number in existing
+                        or row.volume is None or row.kind != "chapter"):
+                    continue
+                chapter = Chapter(number=row.number, monitored=chapter_is_wanted(series, row.number))
+                series.chapters.append(chapter)
+                existing[row.number] = chapter
+                added += 1
         apply_metadata_rows(
             (chapter for chapter in existing.values() if not chapter.excluded),
             rows,
             series.title,
         )
+
+    for volume, names in volume_sources.items():
+        for ch in volume_gaps(series, volume):
+            availability.setdefault(ch.number, set()).update(names)
 
     for number, chapter in existing.items():
         if chapter.excluded:
@@ -653,7 +698,12 @@ async def collect_volume_maps(
                 maps.append(("mangaupdates", release_data.volume_anchors))
         except Exception as exc:
             log.warning("mangaupdates volume anchors failed for %r: %s", series.title, exc)
-    return maps
+    filtered = []
+    for name, mapping in maps:
+        confirmed = {n: vol for n, vol in mapping.items() if not _unconfirmed_volume(series, vol, name)}
+        if confirmed:
+            filtered.append((name, confirmed))
+    return filtered
 
 
 async def fetch_volume_map(
@@ -986,11 +1036,14 @@ def _notify_kavita(values: dict[str, str], series: Series) -> None:
     kavita.notify_import(values, series.root_folder_id, series.root_folder.path, titles)
 
 
-async def _load_series(session: AsyncSession, series_id: int) -> Series | None:
+async def _load_series(
+    session: AsyncSession, series_id: int, *, refresh: bool = False,
+) -> Series | None:
     from sqlalchemy.orm import selectinload
 
     result = await session.execute(
         select(Series)
+        .execution_options(populate_existing=refresh)
         .options(selectinload(Series.chapters), selectinload(Series.source_links),
                  selectinload(Series.root_folder), selectinload(Series.extra_folders))
         .where(Series.id == series_id, Series.deletion_pending.is_(False))
@@ -1033,6 +1086,43 @@ async def enqueue_direct(
     ))
     if commit:
         await session.commit()
+    return dl
+
+
+def volume_path(series: Series, volume: int) -> Path:
+    root = Path(series.root_folder.path)
+    return root / (series.folder_name or series_folder(series.title)) / volume_filename(series.title, volume)
+
+
+def enqueue_volume(
+    session: AsyncSession, series: Series, book: SourceVolume, targets: list[Chapter], link_id: str,
+    *, prefer: bool = False, monitored_only: bool = False,
+) -> Download:
+    """One book job for the selected gaps, using the same durable direct queue."""
+    title = f"{series.title} - Volume {book.number}"
+    # A later settings change must never authorize moving more files than
+    # were eligible when the user or monitor requested the book.
+    originals = {}
+    if prefer:
+        for ch in series.chapters:
+            if (not confirmed_volume(ch, book.number) or not ch.downloaded or not ch.file_path
+                    or ch.file_source not in registry.DIRECT_SOURCES or not ch.monitored):
+                continue
+            try:
+                originals[str(ch.id)] = [ch.number, ch.file_path, list(archive_version(Path(ch.file_path).lstat()))]
+            except OSError:
+                continue
+    dl = Download(
+        series_id=series.id, chapter_id=targets[0].id, kind=DownloadKind.DIRECT,
+        status=DownloadStatus.QUEUED, title=title, source_name=book.source_name,
+        payload=book.external_id, release_group=book.group,
+        direct_volume={"number": book.number, "pages": book.page_count, "link": link_id,
+                       "chapters": [ch.number for ch in targets], "originals": originals,
+                       "monitored_only": monitored_only},
+    )
+    session.add(dl)
+    session.add(HistoryEvent(series_id=series.id, event="grabbed", source_name=book.source_name,
+                             detail=f"{title} ({book.url or book.external_id})"))
     return dl
 
 
@@ -1273,6 +1363,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         return
     series_id = series.id
     chapter_id = chapter.id
+    book = dl.direct_volume
 
     root = series.root_folder.path if series.root_folder else None
     if not root:
@@ -1394,7 +1485,23 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             raise FileExistsError(f"{dest.name} already exists without a chapter mapping")
         return version
 
+    def book_targets() -> list[Chapter]:
+        assert book is not None
+        if not any(link.source_name == source_name and link.external_id == book["link"]
+                   for link in series.source_links):
+            raise DownloadCancelled("volume source link changed")
+        targets = [ch for ch in volume_gaps(series, book["number"]) if ch.number in book["chapters"]]
+        if book.get("monitored_only") and source_name in split_names(series.blocked_sources):
+            raise DownloadCancelled("volume source was blocked after selection")
+        if book.get("monitored_only") and any(not ch.monitored for ch in targets):
+            raise DownloadCancelled("volume chapters are no longer monitored")
+        if len(targets) != len(book["chapters"]) or chapter not in targets:
+            raise DownloadCancelled("volume coverage changed, refresh before retrying")
+        return targets
+
     def destination_path(directory: str) -> Path:
+        if book:
+            return volume_path(series, book["number"])
         return chapter_path(
             Path(directory),
             values["naming_template"], values["naming_template_no_volume"],
@@ -1414,6 +1521,8 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         # inside the try: a broken naming template must fail THIS download
         # (visibly, with an error) instead of crashing the queue worker and
         # leaving the row stuck in "downloading"
+        if book:
+            book_targets()
         dest = destination_path(root)
         await check_destination_owner(dest)
         # A scan must not adopt the download before the worker updates its
@@ -1426,6 +1535,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             cancel_cb=check_still_wanted,
             web_url="",
             optimization=ImageOptimization.from_settings(values),
+            **({"volume_job": book} if book else {}),
         ))
         stall_seconds = DIRECT_STALL_TIMEOUT.total_seconds()
         while True:
@@ -1449,14 +1559,24 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             # A rename or manual mapping could have changed the current file
             # while pages were in flight. Install against the current mapping.
             await ensure_not_cancelled(force=True)
-            await session.refresh(chapter)
-            await session.refresh(series, ["root_folder_id", "root_folder", "folder_name", "title"])
+            if book:
+                # Refresh every sibling, including changes from other sessions.
+                if await _load_series(session, series_id, refresh=True) is None:
+                    raise DownloadCancelled("series no longer available")
+            else:
+                await session.refresh(chapter)
+                await session.refresh(series, ["root_folder_id", "root_folder", "folder_name", "title"])
             if series.root_folder is None or destination_path(series.root_folder.path) != dest:
                 raise LibraryUnavailableError("the chapter destination changed while downloading")
             expected_destination = await check_destination_owner(dest)
-            await finish_before_cancel(asyncio.create_task(_install_direct_download(
-                session, dl, series, chapter, staged, dest, check_still_wanted, expected_destination,
-            )))
+            if book:
+                await finish_before_cancel(asyncio.create_task(_install_direct_volume(
+                    session, dl, series, book_targets(), staged, dest, check_still_wanted,
+                )))
+            else:
+                await finish_before_cancel(asyncio.create_task(_install_direct_download(
+                    session, dl, series, chapter, staged, dest, check_still_wanted, expected_destination,
+                )))
     except DownloadCancelled as cancel_exc:
         await session.rollback()
         current = await session.get(Download, download_id)
@@ -1489,7 +1609,8 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
         ))
         await session.commit()
         log.warning("direct download %d rejected: %s", download_id, duplicate)
-        await _queue_duplicate_fallback(session, series_id, download_id, error)
+        if not book:
+            await _queue_duplicate_fallback(session, series_id, download_id, error)
         return
     except Exception as exc:
         # a library that went away mid-download is not a source failure: mark
@@ -1553,7 +1674,8 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
                 except OSError as exc:
                     log.warning("could not remove staged download artifact %s: %s", artifact, exc)
 
-    notifications.notify_import(values, series.id, f"Chapter {chapter.number:g}")
+    label = f"Volume {book['number']}" if book else f"Chapter {chapter.number:g}"
+    notifications.notify_import(values, series.id, label)
     _notify_kavita(values, series)
 
 
@@ -1586,6 +1708,7 @@ def _remove_direct_backup(backup: Path) -> None:
 
 
 def _rollback_direct_archive(install: dict) -> None:
+    volume_recovery.restore(install.get("recycle", []))
     dest = Path(install["destination"])
     current = _direct_entry_version(dest)
     backup = Path(install["backup"]) if install["backup"] else None
@@ -1637,6 +1760,7 @@ async def _publish_direct_archive(
     session: AsyncSession, dl: Download, staged: Path, dest: Path,
     expected_destination: ArchiveVersion | None,
     check_still_wanted: Callable[[], Awaitable[None]],
+    *, recycle: list[dict] | None = None,
 ):
     """Publish for the database commit and undo our publication on failure."""
     backup = None
@@ -1655,6 +1779,7 @@ async def _publish_direct_archive(
             "version": list(archive_version(staged.lstat())),
             "backup": str(backup.absolute()) if backup else None,
             "previous_versions": previous_versions,
+            "recycle": recycle or [],
         }
         dl.direct_install = install
         await session.commit()
@@ -1669,6 +1794,8 @@ async def _publish_direct_archive(
                 raise FileExistsError(f"{dest.name} changed while the download was being installed")
             staged.replace(dest)
         try:
+            if recycle:
+                await run_file_work(volume_recovery.recycle, recycle)
             yield
         except Exception:
             try:
@@ -1683,6 +1810,70 @@ async def _publish_direct_archive(
                 _remove_direct_backup(backup)
             except OSError as exc:
                 log.warning("could not clean up download backup %s: %s", backup, exc)
+
+
+async def _install_direct_volume(
+    session: AsyncSession, dl: Download, series: Series, targets: list[Chapter], staged: Path, dest: Path,
+    check_still_wanted: Callable[[], Awaitable[None]],
+) -> None:
+    from ..metadata_issues import load_archive_ownership
+
+    book = dl.direct_volume
+    originals = book.get("originals", {})
+    moves = []
+    overlaps = [ch for ch in series.chapters if confirmed_volume(ch, book["number"])
+                and ch.downloaded and ch.file_path]
+    # Re-read preferences under the install lock. A queued book can still
+    # fill gaps after opt-out, but it can no longer move chapter files.
+    current = await registry.apply_settings(session)
+    prefer = prefer_complete_volumes(series, current)
+    if prefer and originals:
+        busy = set(await session.scalars(select(Download.chapter_id).where(
+            Download.series_id == series.id, Download.id != dl.id,
+            Download.status.in_(ACTIVE_DOWNLOAD_STATUSES),
+        )))
+        candidates = [ch for ch in overlaps if ch.id not in busy and ch.monitored
+                      and ch.file_source in registry.DIRECT_SOURCES and str(ch.id) in originals]
+        if candidates:
+            moves = await run_file_work(
+                volume_recovery.plan_recycling, staged, dest, candidates, originals,
+                await load_archive_ownership(session), book["chapters"],
+            )
+    moved = {m["number"] for m in moves}
+    targets.extend(ch for ch in overlaps if ch.number in moved)
+    async with _publish_direct_archive(
+        session, dl, staged, dest, None, check_still_wanted, recycle=moves,
+    ):
+        claimed = await session.execute(
+            sa_update(Download)
+            .where(Download.id == dl.id, Download.status == DownloadStatus.DOWNLOADING)
+            .values(status=DownloadStatus.DONE, progress=1.0, error="", direct_install=None)
+        )
+        if claimed.rowcount != 1:
+            raise DownloadCancelled("volume left the queue before installation completed")
+        for move in moves:
+            session.add(RecycledChapter(
+                path=move["backup"], version=move["version"], number=move["number"],
+                volume_path=str(dest), volume_version=list(archive_version(dest.lstat())),
+            ))
+            session.add(HistoryEvent(
+                series_id=dl.series_id, event="recycled", source_name=dl.source_name,
+                detail=f'{move["original"]} → {move["backup"]}',
+            ))
+        kept = [f"{ch.number:g}" for ch in overlaps if ch.number not in moved]
+        if prefer and kept:
+            session.add(HistoryEvent(
+                series_id=dl.series_id, event="volume_review", source_name=dl.source_name,
+                detail=f"{dest.name} — kept unverified or protected chapters {', '.join(kept)}",
+            ))
+        for target in targets:
+            target.downloaded = True
+            target.file_path = str(dest)
+            target.file_source = f"{dl.source_name}:volume"
+            target.file_group = dl.release_group
+        session.add(HistoryEvent(series_id=dl.series_id, event="imported",
+                                 source_name=dl.source_name, detail=str(dest)))
+        await session.commit()
 
 
 async def _install_direct_download(
@@ -2192,17 +2383,17 @@ async def grab_missing_chapters(
         log.warning("Not grabbing for %r: %s", series.title, reason)
         return 0
     result = await session.execute(
-        select(Download.id, Download.chapter_id).where(
+        select(Download.id, Download.chapter_id, Download.direct_volume).where(
             Download.series_id == series.id,
             Download.status.in_(ACTIVE_DOWNLOAD_STATUSES),
         )
     )
     active_rows = result.all()
     active_chapters = {
-        chapter_id for _, chapter_id in active_rows if chapter_id is not None
+        chapter_id for _, chapter_id, _ in active_rows if chapter_id is not None
     }
     series_downloads = {
-        download_id for download_id, chapter_id in active_rows if chapter_id is None
+        download_id for download_id, chapter_id, _ in active_rows if chapter_id is None
     }
     if series_downloads and series_downloads != {allowed_series_download_id}:
         # a series-level download (e.g. a Nyaa volume pack) is in flight — its
@@ -2211,7 +2402,12 @@ async def grab_missing_chapters(
         log.info("monitor: %r has a series-level download in flight; skipping grabs", series.title)
         return 0
 
-    excluded = exclude_numbers or set()
+    active_volumes = {book["number"] for _, _, book in active_rows if book}
+    excluded = set(exclude_numbers or ())
+    for _, _, book in active_rows:
+        if book:
+            excluded.update(book["chapters"])
+            excluded.update(item[0] for item in book.get("originals", {}).values())
     wanted = [
         c for c in series.chapters
         if not c.excluded
@@ -2248,7 +2444,11 @@ async def grab_missing_chapters(
         )
     )
     failed_grabs = defaultdict(list)
+    failed_books = set()
     for failure in result.scalars():
+        if failure.direct_volume:
+            failed_books.add((failure.source_name, failure.payload))
+            continue
         failed_grabs[failure.chapter_id, failure.source_name].append(failure)
 
     def has_blocking_failure(ch: Chapter, release: SourceChapter) -> bool:
@@ -2274,6 +2474,48 @@ async def grab_missing_chapters(
     blocked_groups = split_lines(series.blocked_groups)
     links = {sl.source_name: sl for sl in series.source_links}
     remaining = {c.number: c for c in wanted}
+    book_candidates: list[tuple[SourceVolume, str]] = []
+    prefer = prefer_complete_volumes(series, values) and fallback_from is None
+
+    async def queue_books() -> int:
+        count = 0
+        for book, link_id in book_candidates:
+            if not remaining:
+                break
+            if book.number in active_volumes or (book.source_name, book.external_id) in failed_books:
+                continue
+            targets = [c for c in volume_gaps(series, book.number) if c.number in remaining]
+            if not targets or volume_path(series, book.number).exists():
+                continue
+            if not await _series_accepts_downloads(session, series.id):
+                break
+            enqueue_volume(session, series, book, targets, link_id, prefer=prefer, monitored_only=only_monitored)
+            active_volumes.add(book.number)
+            for ch in targets:
+                remaining.pop(ch.number)
+            if prefer:
+                for number, ch in list(upgrades.items()):
+                    if confirmed_volume(ch, book.number):
+                        upgrades.pop(number)
+            count += 1
+        return count
+
+    # Look at mixed catalogs before higher-priority chapter sources, sharing
+    # listings with the normal pass. Other providers need no extra requests.
+    if prefer and remaining:
+        chapter_cache = chapter_cache if chapter_cache is not None else {}
+        for src in sources:
+            link = links.get(src.name)
+            if link is None or not hasattr(src, "list_releases"):
+                continue
+            try:
+                _, books = await _list_releases_cached(src, link.external_id, chapter_cache, series)
+            except Exception as exc:
+                log.warning("monitor: %s volume listing failed: %s", src.name, safe_error_reason(exc))
+                continue
+            book_candidates.extend((book, link.external_id) for book in books)
+        queued += await queue_books()
+
     # sources are walked best-first, so the first one offering a chapter is
     # the one to grab it from — for missing chapters and upgrades alike
     for src in sources:
@@ -2283,7 +2525,7 @@ async def grab_missing_chapters(
         if link is None:
             continue
         try:
-            source_chapters = await _list_chapters_cached(
+            source_chapters, books = await _list_releases_cached(
                 src, link.external_id, chapter_cache, series
             )
         except SourceCoolingDown as exc:
@@ -2292,6 +2534,8 @@ async def grab_missing_chapters(
         except Exception as exc:
             log.warning("monitor: %s list failed for %r: %s", src.name, series.title, exc)
             continue
+        if fallback_from is None and not prefer:
+            book_candidates.extend((book, link.external_id) for book in books)
         if getattr(src, "requires_chapter_verification", False):
             candidates = []
             for sc in reversed(source_chapters):
@@ -2342,6 +2586,8 @@ async def grab_missing_chapters(
                                  commit=False, group=sc.group, upgrade=True)
             queued += 1
             upgrades_queued += 1
+    if not prefer:
+        queued += await queue_books()
     if upgrades_queued:
         log.info("monitor: queued %d upgrade(s) for %r", upgrades_queued, series.title)
     if queued:
@@ -2533,6 +2779,14 @@ def _finished_series_policy(values: dict[str, str]) -> tuple[str, int]:
     except ValueError:
         days = 7
     return mode, days
+
+
+async def expire_recycled_chapters() -> None:
+    from ..metadata_issues import manual_archive_lock
+
+    async with manual_archive_lock, session_scope() as session:
+        days = await settings_service.get(session, "volume_recycle_days")
+        await volume_recovery.expire_backups(session, int(days))
 
 
 async def monitor_all() -> None:

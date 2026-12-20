@@ -125,6 +125,7 @@ async def test_torrents_can_be_dropped_from_a_scoped_search(db_session, fake_sou
     )
 
     assert any(r.kind == "torrent" for r in with_torrents)
+    assert next(r for r in with_torrents if r.kind == "torrent").title_matches_series is False
     assert all(r.kind == "direct" for r in without)
     assert _numbers(without) == [2.0]
 
@@ -137,6 +138,22 @@ async def test_unknown_chapter_is_rejected(db_session, fake_sources):
         await search.search_releases(chapter_id=[good, 9999], session=db_session)
 
     assert exc.value.status_code == 404
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_direct_volume_cannot_displace_chapter_copy(db_session, fake_sources, monkeypatch, scoped):
+    series = await _series(db_session)
+
+    async def listing(_):
+        return [SourceChapter("fake", "pack", 1, title="Volume 1"),
+                SourceChapter("fake", "single", 1, title="The Beginning")]
+
+    monkeypatch.setattr(fake_sources, "list_chapters", listing)
+    releases = await search.search_releases(
+        series_id=series.id, chapter_id=[series.chapters[0].id] if scoped else [],
+        include_torrents=False, session=db_session,
+    )
+    assert [item.external_id for item in releases] == ["single"]
 
 
 async def test_chapters_from_two_series_are_rejected(db_session, fake_sources):

@@ -1,3 +1,4 @@
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -5,6 +6,15 @@ from datetime import datetime
 import httpx
 
 from ..util import RateLimiter, rl_request
+
+
+def is_volume_release(title: str) -> bool:
+    """A standalone volume label is not a chapter, even in a chapter feed."""
+    return bool(re.fullmatch(
+        r"\s*v(?:ol(?:ume)?)?\.?\s*#?\d+(?:\.\d+)?"
+        r"(?:\s*[:–-]?\s*\(?(?:full volume|complete|digital)\)?)?\s*",
+        title, re.IGNORECASE,
+    ))
 
 
 @dataclass
@@ -33,6 +43,17 @@ class SourceChapter:
     group: str = ""
     # When this release's early-access window ended, if the source says.
     public_since: datetime | None = None
+
+
+@dataclass(frozen=True)
+class SourceVolume:
+    """An entire book. Its number never participates in chapter matching."""
+    source_name: str
+    external_id: str
+    number: int
+    page_count: int
+    group: str = ""
+    url: str = ""
 
 
 @dataclass
@@ -119,6 +140,9 @@ class DirectSource(ABC):
         """Chapters the source serves. May hold several copies of one chapter
         number (one per scanlation group), best first."""
 
+    async def get_pages_for_volume(self, external_id: str, volume: int) -> list[str]:
+        raise ValueError(f"{self.name} cannot verify whole volumes")
+
     # Catalog-only chapter lists need an explicit reader check before they
     # can be advertised as downloadable.
     requires_chapter_verification: bool = False
@@ -172,3 +196,9 @@ class TorrentIndexer(ABC):
     async def get_torrent_metadata(self, release: TorrentRelease) -> bytes:
         """Fetch a small .torrent file for coverage inspection, if offered."""
         return b""
+
+
+async def list_releases(source: DirectSource, external_id: str) -> list[SourceChapter | SourceVolume]:
+    """Fetch a mixed catalog once, retaining the chapter-only adapter contract."""
+    listing = getattr(source, "list_releases", None) or source.list_chapters
+    return await listing(external_id)

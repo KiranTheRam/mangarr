@@ -135,6 +135,8 @@ export interface SeriesDetail extends Series {
   blocked_groups: string[];
   upgrades_enabled: boolean;
   upgrade_cutoff: string;
+  prefer_complete_volumes: boolean | null;
+  global_prefer_complete_volumes: boolean;
   merge_volumes: boolean;
   // enabled download sources: global order, and the order grabs use here
   global_source_order: string[];
@@ -179,9 +181,12 @@ export interface FolderPreview {
 }
 
 export interface Release {
-  kind: "direct" | "torrent";
+  kind: "direct" | "volume" | "torrent";
+  volume_number: number | null;
+  covered_chapter_ids: number[];
   source_name: string;
   title: string;
+  title_matches_series: boolean | null;
   chapter_id: number | null;
   chapter_number: number | null;
   external_id: string;

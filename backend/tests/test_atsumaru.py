@@ -1,10 +1,84 @@
 import httpx
+import pytest
 import respx
 
+from mangarr.sources.base import SourceVolume
 from mangarr.automation import select_group_variants
 from mangarr.sources.atsumaru import CDN_URL, SITE_URL, AtsumaruSource
 
 SEARCH_URL = f"{SITE_URL}/collections/manga/documents/search"
+
+
+@respx.mock
+async def test_whole_volumes_are_not_advertised_as_chapters():
+    respx.get(f"{SITE_URL}/api/manga/page").respond(
+        200, json={"mangaPage": {"scanlators": []}},
+    )
+    respx.get(f"{SITE_URL}/api/manga/info").respond(200, json={"chapters": [
+        # Nana's 21 books use volume numbers in the API's chapter field.
+        *[{"id": f"v{n}", "number": n, "title": f"Volume {n}", "pageCount": 190}
+          for n in range(1, 22)],
+        {"id": "fraction", "number": 2, "title": "Volume 2.5", "pageCount": 101},
+        {"id": "short", "number": 2, "title": "Vol. 2 - Afterword", "pageCount": 190},
+        # A chapter labeled with its containing volume is still a chapter.
+        {"id": "range", "number": 9, "title": "Vol. 9 Ch. 22-24", "pageCount": 133},
+        {"id": "c81", "number": 22, "title": "Vol. 22 Ch. 81", "pageCount": 30},
+        {"id": "c82", "number": 82, "title": "Volume 22: Chapter 82", "pageCount": 30},
+        {"id": "c83", "number": 83, "title": "Chapter 83", "pageCount": 30},
+    ]})
+    source = AtsumaruSource()
+    try:
+        chapters = await source.list_chapters("uSlgj")
+        releases = await source.list_releases("uSlgj")
+    finally:
+        await source._client.aclose()
+
+    assert [c.number for c in chapters] == [81, 82, 83]
+    assert [v.number for v in releases if isinstance(v, SourceVolume)] == list(range(1, 22))
+
+
+@respx.mock
+@pytest.mark.parametrize("title", ["Volume 1", "vol. 1", "Volume 1 - Nana Komatsu"])
+async def test_old_queued_volume_cannot_be_written_as_a_chapter(title, tmp_path):
+    from types import SimpleNamespace
+
+    from mangarr.download.direct import download_chapter_to_cbz
+
+    reader = respx.get(f"{SITE_URL}/api/read/chapter").respond(200, json={
+        "readChapter": {"number": 1, "title": title, "pages": [
+            {"number": 0, "image": "/static/pages/uSlgj/book/0.webp"},
+        ]},
+    })
+    source = AtsumaruSource()
+    try:
+        with pytest.raises(ValueError, match="whole volume for chapter 1"):
+            await download_chapter_to_cbz(
+                source, "uSlgj|book", SimpleNamespace(title="Nana"),
+                SimpleNamespace(number=1), tmp_path / "Nana - Ch. 0001.cbz",
+            )
+    finally:
+        await source._client.aclose()
+
+    assert reader.call_count == 1
+    assert len(respx.calls) == 1  # metadata only; no page images fetched
+    assert list(tmp_path.iterdir()) == []
+
+
+@respx.mock
+async def test_chapter_download_keeps_the_source_page_order():
+    respx.get(f"{SITE_URL}/api/read/chapter").respond(200, json={
+        "readChapter": {"number": 81, "title": "Chapter 81", "pages": [
+            {"number": 1, "image": "/pages/second.webp"},
+            {"number": 0, "image": "/pages/first.webp"},
+        ]},
+    })
+    source = AtsumaruSource()
+    try:
+        assert await source.get_pages_for_chapter("uSlgj|c81", 81) == [
+            f"{CDN_URL}/pages/first.webp", f"{CDN_URL}/pages/second.webp",
+        ]
+    finally:
+        await source._client.aclose()
 
 
 @respx.mock
@@ -144,3 +218,38 @@ async def test_season_local_and_zero_based_overall_copies_share_one_based_number
     assert len(chapters) == 8
     assert all(chapter.title == "" for chapter in chapters)
     await source._client.aclose()
+
+
+@respx.mock
+async def test_whole_volumes_never_stand_in_for_chapters_even_on_retry():
+    respx.get(f"{SITE_URL}/api/manga/page").respond(json={})
+    respx.get(f"{SITE_URL}/api/manga/info").respond(json={"chapters": [
+        {"id": "v", "number": 21, "title": "Volume 21", "pageCount": 188},
+        {"id": "c", "number": 21, "title": "Vol. 6 Chapter 21", "pageCount": 20},
+        {"id": "s", "number": 1, "title": "Vol. 01 (Digital)", "pageCount": 181},
+        {"id": "extra", "number": 13.1, "title": "Volume 3 Extras", "pageCount": 7},
+    ]})
+    respx.get(f"{SITE_URL}/api/read/chapter").respond(json={"readChapter": {
+        "title": "Volume 21", "pages": [{"number": 0, "image": "154.webp"}],
+    }})
+    async with httpx.AsyncClient() as client:
+        source = AtsumaruSource(client)
+        assert [c.external_id for c in await source.list_chapters("A")] == ["A|extra", "A|c"]
+        with pytest.raises(ValueError, match="whole volume"):
+            await source.get_pages_for_chapter("A|v", 21)
+
+
+@respx.mock
+async def test_reader_order_uses_numeric_indices_and_rejects_broken_sequences():
+    route = respx.get(f"{SITE_URL}/api/read/chapter")
+    async with httpx.AsyncClient() as client:
+        source = AtsumaruSource(client)
+        pages = [{"number": str(i), "image": f"{10-i}.webp"} for i in reversed(range(11))]
+        route.respond(json={"readChapter": {"pages": pages}})
+        assert await source.get_pages("A|x") == [f"{CDN_URL}/{i}.webp" for i in reversed(range(11))]
+        for indices in ([0, 0], [1, 3], [None, 1], [2, 3]):
+            route.respond(json={"readChapter": {"pages": [
+                {"number": i, "image": "1.webp"} for i in indices
+            ]}})
+            with pytest.raises(ValueError, match="Atsumaru page"):
+                await source.get_pages("A|x")

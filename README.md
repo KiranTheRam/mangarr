@@ -45,6 +45,9 @@ design; it is the automation half of your manga stack.
   - **Atsumaru** (API) — broad archive of manga, manhwa, and manhua. Where
     several groups translated a chapter, the best-rated one is used. Recent
     uploads are AVIF images, which Kavita and Komga read natively.
+    Books appear separately from chapters. A release labeled `Volume 21`
+    can fill missing chapters assigned to that volume. Existing volume
+    archives can be adopted with **Scan Disk** and mapped through **Files**.
   - **Asura Scans** (API) — Korean/Chinese webtoons and manhwa (not Japanese
     manga). Skips locked early-access (premium) chapters automatically.
   - **Toonily** (scraper, opt-in) — English manhwa, including mature content.
@@ -350,6 +353,10 @@ NextPanel or scripts) their own keys, create named keys under **Settings → API
 Keys**; any of them authenticates `/api/v1` calls via `X-Api-Key` and can be
 revoked independently.
 
+The API reference is at `/api/v1/docs` and the OpenAPI schema is at
+`/api/v1/openapi.json`. Use `GET /api/v1/history?series_id=…` to inspect
+one series. Named keys have full access, including settings and other keys.
+
 ### Browser access and upgrading
 
 If Mangarr has no browser login, the first visit after installing or upgrading
@@ -531,6 +538,57 @@ builds must provide the selected encoder.
    first and rank releases by exact file coverage, special-chapter coverage,
    seeders, and size. The selected release goes to qBittorrent under the
    `mangarr` category and is imported when complete.
+
+### Using whole volumes to fill gaps
+
+By default, Mangarr tries individual chapters first. If chapters are still
+missing, a linked Atsumaru book can fill them in one download. The book label and
+provider number must agree. `Vol. 22 Ch. 81` identifies chapter 81, while
+`Volume 22` identifies a book. Page count alone cannot identify either.
+
+Automatic grabs require an explicit VIZ, Wikipedia, manual or locked
+chapter-to-volume mapping. Interactive search shows the missing chapters
+for each book. If coverage is uncertain, confirm the chapter's volume in
+its metadata editor and search again. A book is saved as a volume CBZ.
+Conflicting destinations, changed
+release identities and incomplete page sequences stop the import. A valid
+sequence cannot guarantee that the publisher or uploader put the pictures
+in reading order.
+
+#### Prefer complete volumes
+
+In **Settings → Media Management**, enable **Prefer complete volumes** to
+try mapped books before individual direct releases when filling gaps. This
+is off by default. Under **Series → Automation → Volumes**, each series
+can follow the global setting or explicitly choose on or off. Changing
+the global switch reveals a checkbox to reset all series overrides when
+saving. Leave it unchecked to keep overrides. **Merge finished volumes**
+remains a separate option for assembling chapters you already own.
+
+When a book arrives with this preference enabled, Mangarr checks existing
+monitored, individually owned direct downloads in the series folder.
+Every archived page of a chapter must appear byte-for-byte in the same
+order, consecutively in the book. A different translation, re-encoding,
+extra page, changed file, shared file or disk import stays in place.
+Check **Activity → History** for `volume_review` entries on such overlaps.
+This setting applies to new book grabs and leaves complete libraries alone.
+
+Replaced files move to `.mangarr-recycle/<id>/<original name>.bak` inside
+the series folder. History records the paths. To restore a copy, move it
+back, remove the `.bak` suffix and scan the folder. A daily cleanup expires
+copies after 30 days by default. Set **Keep replaced chapters** to 0 for
+indefinite retention. Missing or changed books protect their recovery copies.
+
+For API clients, send `prefer_complete_volumes` as a string (`"true"` or
+`"false"`) to `PUT /api/v1/settings`. Include `"reset_volume_overrides":
+"true"` only to clear overrides when toggling. `volume_recycle_days` accepts
+0–3650 days. On `PUT /api/v1/series/{id}` the preference is a boolean,
+`null` restores inheritance and omission preserves the current choice.
+
+A `volume` result from `GET /api/v1/search/releases`
+includes `volume_number` and `covered_chapter_ids`. Send these with
+`series_id`, `source_name` and `external_id` to `POST /api/v1/queue/grab`.
+An empty list means the mapping needs review.
 
 Please be a good citizen: respect source access controls, don't lower the rate
 limits, and use a MangaDex account so their team can see the traffic is

@@ -475,7 +475,9 @@ async def get_series(series_id: int, session: AsyncSession = Depends(get_session
     )
     _apply_counts(out, _count_chapters(series.chapters))
     out.refreshing = series_id in REFRESHING
-    out.global_source_order = _content_source_names(await settings_service.get_all(session))
+    values = await settings_service.get_all(session)
+    out.global_prefer_complete_volumes = values.get("prefer_complete_volumes") == "true"
+    out.global_source_order = _content_source_names(values)
     out.effective_source_order = order_sources(out.global_source_order, series)
     schedule = release_schedule(series.chapters, series.status)
     out.cadence_days = schedule.cadence_days
@@ -636,6 +638,8 @@ async def _apply_series_edit(
         if body.upgrade_cutoff:
             _check_source_names([body.upgrade_cutoff], "upgrade_cutoff")
         series.upgrade_cutoff = body.upgrade_cutoff
+    if "prefer_complete_volumes" in body.model_fields_set:
+        series.prefer_complete_volumes = body.prefer_complete_volumes
     if body.merge_volumes is not None:
         series.merge_volumes = body.merge_volumes
     if body.root_folder_id is not None:
