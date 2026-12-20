@@ -26,10 +26,12 @@ from ..automation import (
     MERGED_FILE_SOURCE,
     apply_monitor_mode,
     chapter_is_wanted,
+    confirmed_volume,
     finished_and_complete,
     is_upgrade,
     mergeable_volumes,
     needs_threshold_resolution,
+    prefer_complete_volumes,
     select_for_series,
     split_lines,
     split_names,
@@ -48,6 +50,7 @@ from ..download.images import ImageOptimization
 from ..download.qbittorrent import QbtClient
 from ..download.torrent import magnet_btih_hex
 from ..filename import parse_filename
+from ..library import volume_recovery
 from ..library.archive_members import ArchiveVersion, archive_version
 from ..library.importer import import_torrent_payload
 from ..library.matcher import (
@@ -65,6 +68,7 @@ from ..models import (
     DownloadKind,
     DownloadStatus,
     HistoryEvent,
+    RecycledChapter,
     RootFolder,
     Series,
     SeriesFolder,
@@ -1092,15 +1096,29 @@ def volume_path(series: Series, volume: int) -> Path:
 
 def enqueue_volume(
     session: AsyncSession, series: Series, book: SourceVolume, targets: list[Chapter], link_id: str,
+    *, prefer: bool = False, monitored_only: bool = False,
 ) -> Download:
     """One book job for the selected gaps, using the same durable direct queue."""
     title = f"{series.title} - Volume {book.number}"
+    # A later settings change must never authorize moving more files than
+    # were eligible when the user or monitor requested the book.
+    originals = {}
+    if prefer:
+        for ch in series.chapters:
+            if (not confirmed_volume(ch, book.number) or not ch.downloaded or not ch.file_path
+                    or ch.file_source not in registry.DIRECT_SOURCES or not ch.monitored):
+                continue
+            try:
+                originals[str(ch.id)] = [ch.number, ch.file_path, list(archive_version(Path(ch.file_path).lstat()))]
+            except OSError:
+                continue
     dl = Download(
         series_id=series.id, chapter_id=targets[0].id, kind=DownloadKind.DIRECT,
         status=DownloadStatus.QUEUED, title=title, source_name=book.source_name,
         payload=book.external_id, release_group=book.group,
         direct_volume={"number": book.number, "pages": book.page_count, "link": link_id,
-                       "chapters": [ch.number for ch in targets]},
+                       "chapters": [ch.number for ch in targets], "originals": originals,
+                       "monitored_only": monitored_only},
     )
     session.add(dl)
     session.add(HistoryEvent(series_id=series.id, event="grabbed", source_name=book.source_name,
@@ -1473,6 +1491,10 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
                    for link in series.source_links):
             raise DownloadCancelled("volume source link changed")
         targets = [ch for ch in volume_gaps(series, book["number"]) if ch.number in book["chapters"]]
+        if book.get("monitored_only") and source_name in split_names(series.blocked_sources):
+            raise DownloadCancelled("volume source was blocked after selection")
+        if book.get("monitored_only") and any(not ch.monitored for ch in targets):
+            raise DownloadCancelled("volume chapters are no longer monitored")
         if len(targets) != len(book["chapters"]) or chapter not in targets:
             raise DownloadCancelled("volume coverage changed, refresh before retrying")
         return targets
@@ -1549,7 +1571,7 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
             expected_destination = await check_destination_owner(dest)
             if book:
                 await finish_before_cancel(asyncio.create_task(_install_direct_volume(
-                    session, dl, book_targets(), staged, dest, check_still_wanted,
+                    session, dl, series, book_targets(), staged, dest, check_still_wanted,
                 )))
             else:
                 await finish_before_cancel(asyncio.create_task(_install_direct_download(
@@ -1686,6 +1708,7 @@ def _remove_direct_backup(backup: Path) -> None:
 
 
 def _rollback_direct_archive(install: dict) -> None:
+    volume_recovery.restore(install.get("recycle", []))
     dest = Path(install["destination"])
     current = _direct_entry_version(dest)
     backup = Path(install["backup"]) if install["backup"] else None
@@ -1737,6 +1760,7 @@ async def _publish_direct_archive(
     session: AsyncSession, dl: Download, staged: Path, dest: Path,
     expected_destination: ArchiveVersion | None,
     check_still_wanted: Callable[[], Awaitable[None]],
+    *, recycle: list[dict] | None = None,
 ):
     """Publish for the database commit and undo our publication on failure."""
     backup = None
@@ -1755,6 +1779,7 @@ async def _publish_direct_archive(
             "version": list(archive_version(staged.lstat())),
             "backup": str(backup.absolute()) if backup else None,
             "previous_versions": previous_versions,
+            "recycle": recycle or [],
         }
         dl.direct_install = install
         await session.commit()
@@ -1769,6 +1794,8 @@ async def _publish_direct_archive(
                 raise FileExistsError(f"{dest.name} changed while the download was being installed")
             staged.replace(dest)
         try:
+            if recycle:
+                await run_file_work(volume_recovery.recycle, recycle)
             yield
         except Exception:
             try:
@@ -1786,12 +1813,37 @@ async def _publish_direct_archive(
 
 
 async def _install_direct_volume(
-    session: AsyncSession, dl: Download, targets: list[Chapter], staged: Path, dest: Path,
+    session: AsyncSession, dl: Download, series: Series, targets: list[Chapter], staged: Path, dest: Path,
     check_still_wanted: Callable[[], Awaitable[None]],
 ) -> None:
-    # Whole books are additive only. Never enter the chapter replacement or
-    # upgrade cleanup path, even for a book filling just one missing chapter.
-    async with _publish_direct_archive(session, dl, staged, dest, None, check_still_wanted):
+    from ..metadata_issues import load_archive_ownership
+
+    book = dl.direct_volume
+    originals = book.get("originals", {})
+    moves = []
+    overlaps = [ch for ch in series.chapters if confirmed_volume(ch, book["number"])
+                and ch.downloaded and ch.file_path]
+    # Re-read preferences under the install lock. A queued book can still
+    # fill gaps after opt-out, but it can no longer move chapter files.
+    current = await registry.apply_settings(session)
+    prefer = prefer_complete_volumes(series, current)
+    if prefer and originals:
+        busy = set(await session.scalars(select(Download.chapter_id).where(
+            Download.series_id == series.id, Download.id != dl.id,
+            Download.status.in_(ACTIVE_DOWNLOAD_STATUSES),
+        )))
+        candidates = [ch for ch in overlaps if ch.id not in busy and ch.monitored
+                      and ch.file_source in registry.DIRECT_SOURCES and str(ch.id) in originals]
+        if candidates:
+            moves = await run_file_work(
+                volume_recovery.plan_recycling, staged, dest, candidates, originals,
+                await load_archive_ownership(session), book["chapters"],
+            )
+    moved = {m["number"] for m in moves}
+    targets.extend(ch for ch in overlaps if ch.number in moved)
+    async with _publish_direct_archive(
+        session, dl, staged, dest, None, check_still_wanted, recycle=moves,
+    ):
         claimed = await session.execute(
             sa_update(Download)
             .where(Download.id == dl.id, Download.status == DownloadStatus.DOWNLOADING)
@@ -1799,6 +1851,21 @@ async def _install_direct_volume(
         )
         if claimed.rowcount != 1:
             raise DownloadCancelled("volume left the queue before installation completed")
+        for move in moves:
+            session.add(RecycledChapter(
+                path=move["backup"], version=move["version"], number=move["number"],
+                volume_path=str(dest), volume_version=list(archive_version(dest.lstat())),
+            ))
+            session.add(HistoryEvent(
+                series_id=dl.series_id, event="recycled", source_name=dl.source_name,
+                detail=f'{move["original"]} → {move["backup"]}',
+            ))
+        kept = [f"{ch.number:g}" for ch in overlaps if ch.number not in moved]
+        if prefer and kept:
+            session.add(HistoryEvent(
+                series_id=dl.series_id, event="volume_review", source_name=dl.source_name,
+                detail=f"{dest.name} — kept unverified or protected chapters {', '.join(kept)}",
+            ))
         for target in targets:
             target.downloaded = True
             target.file_path = str(dest)
@@ -2340,6 +2407,7 @@ async def grab_missing_chapters(
     for _, _, book in active_rows:
         if book:
             excluded.update(book["chapters"])
+            excluded.update(item[0] for item in book.get("originals", {}).values())
     wanted = [
         c for c in series.chapters
         if not c.excluded
@@ -2407,6 +2475,47 @@ async def grab_missing_chapters(
     links = {sl.source_name: sl for sl in series.source_links}
     remaining = {c.number: c for c in wanted}
     book_candidates: list[tuple[SourceVolume, str]] = []
+    prefer = prefer_complete_volumes(series, values) and fallback_from is None
+
+    async def queue_books() -> int:
+        count = 0
+        for book, link_id in book_candidates:
+            if not remaining:
+                break
+            if book.number in active_volumes or (book.source_name, book.external_id) in failed_books:
+                continue
+            targets = [c for c in volume_gaps(series, book.number) if c.number in remaining]
+            if not targets or volume_path(series, book.number).exists():
+                continue
+            if not await _series_accepts_downloads(session, series.id):
+                break
+            enqueue_volume(session, series, book, targets, link_id, prefer=prefer, monitored_only=only_monitored)
+            active_volumes.add(book.number)
+            for ch in targets:
+                remaining.pop(ch.number)
+            if prefer:
+                for number, ch in list(upgrades.items()):
+                    if confirmed_volume(ch, book.number):
+                        upgrades.pop(number)
+            count += 1
+        return count
+
+    # Look at mixed catalogs before higher-priority chapter sources, sharing
+    # listings with the normal pass. Other providers need no extra requests.
+    if prefer and remaining:
+        chapter_cache = chapter_cache if chapter_cache is not None else {}
+        for src in sources:
+            link = links.get(src.name)
+            if link is None or not hasattr(src, "list_releases"):
+                continue
+            try:
+                _, books = await _list_releases_cached(src, link.external_id, chapter_cache, series)
+            except Exception as exc:
+                log.warning("monitor: %s volume listing failed: %s", src.name, safe_error_reason(exc))
+                continue
+            book_candidates.extend((book, link.external_id) for book in books)
+        queued += await queue_books()
+
     # sources are walked best-first, so the first one offering a chapter is
     # the one to grab it from — for missing chapters and upgrades alike
     for src in sources:
@@ -2425,7 +2534,7 @@ async def grab_missing_chapters(
         except Exception as exc:
             log.warning("monitor: %s list failed for %r: %s", src.name, series.title, exc)
             continue
-        if fallback_from is None:
+        if fallback_from is None and not prefer:
             book_candidates.extend((book, link.external_id) for book in books)
         if getattr(src, "requires_chapter_verification", False):
             candidates = []
@@ -2477,22 +2586,8 @@ async def grab_missing_chapters(
                                  commit=False, group=sc.group, upgrade=True)
             queued += 1
             upgrades_queued += 1
-    # Prefer individual chapters from any allowed source. A remaining gap
-    # can justify one book, even if some siblings already have their own files.
-    for book, link_id in book_candidates:
-        if not remaining:
-            break
-        if (book.number in active_volumes or (book.source_name, book.external_id) in failed_books
-                or volume_path(series, book.number).exists()):
-            continue
-        targets = [c for c in volume_gaps(series, book.number) if c.number in remaining]
-        if not targets or not await _series_accepts_downloads(session, series.id):
-            continue
-        enqueue_volume(session, series, book, targets, link_id)
-        active_volumes.add(book.number)
-        for ch in targets:
-            remaining.pop(ch.number)
-        queued += 1
+    if not prefer:
+        queued += await queue_books()
     if upgrades_queued:
         log.info("monitor: queued %d upgrade(s) for %r", upgrades_queued, series.title)
     if queued:
@@ -2684,6 +2779,14 @@ def _finished_series_policy(values: dict[str, str]) -> tuple[str, int]:
     except ValueError:
         days = 7
     return mode, days
+
+
+async def expire_recycled_chapters() -> None:
+    from ..metadata_issues import manual_archive_lock
+
+    async with manual_archive_lock, session_scope() as session:
+        days = await settings_service.get(session, "volume_recycle_days")
+        await volume_recovery.expire_backups(session, int(days))
 
 
 async def monitor_all() -> None:

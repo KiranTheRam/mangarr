@@ -336,7 +336,7 @@ def _read_archive_chapter_numbers(archive: zipfile.ZipFile) -> frozenset[float] 
 PageSignature = tuple[tuple[int, int], ...]
 
 
-def page_bytes_signature(pages: list[bytes]) -> PageSignature:
+def page_bytes_signature(pages: Iterable[bytes]) -> PageSignature:
     """Ordered image identity used to reject chapter-number aliases.
 
     ZIP CRCs are CRC32 values of the uncompressed member payload, so this is

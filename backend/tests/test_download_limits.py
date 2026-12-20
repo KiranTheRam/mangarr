@@ -89,3 +89,37 @@ async def test_direct_download_limits(scenario, error, tmp_path, monkeypatch):
         assert redirect.closed and page.closed
     if scenario in {"encoding", "declared_size"}:
         assert not page.read
+
+
+@pytest.mark.parametrize("limit", [15, 16])
+async def test_volume_spools_concurrent_pages_in_order_and_enforces_own_limit(tmp_path, monkeypatch, limit):
+    import asyncio
+    import zipfile
+
+    monkeypatch.setattr(direct, "MAX_CHAPTER_BYTES", 8)
+    monkeypatch.setattr(direct, "MAX_VOLUME_BYTES", limit)
+
+    class Book(Source):
+        async def get_pages_for_volume(self, external_id, volume):
+            return ["first", "second"]
+
+        async def download_page(self, client, url):
+            if url == "first":
+                await asyncio.sleep(0.01)
+            return b"\x89PNG" + url[:4].encode()
+
+    dest = tmp_path / "book.cbz"
+    call = direct.download_chapter_to_cbz(
+        Book(), "1", SimpleNamespace(title="Test"), SimpleNamespace(number=1), dest,
+        volume_job={"number": 1, "pages": 2, "chapters": [1, 2]},
+    )
+    if limit < 16:
+        with pytest.raises(direct.DownloadLimitError, match="volume exceeds"):
+            await call
+        assert not list(tmp_path.iterdir())
+    else:
+        await call
+        assert list(tmp_path.iterdir()) == [dest]
+        with zipfile.ZipFile(dest) as book:
+            assert book.read("001.png").endswith(b"firs")
+            assert book.read("002.png").endswith(b"seco")

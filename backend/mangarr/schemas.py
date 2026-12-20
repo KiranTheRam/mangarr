@@ -112,6 +112,8 @@ class SeriesDetailOut(SeriesOut):
     blocked_groups: list[str] = []
     upgrades_enabled: bool = False
     upgrade_cutoff: str = ""
+    prefer_complete_volumes: bool | None = None
+    global_prefer_complete_volumes: bool = False
     merge_volumes: bool = False
     # enabled download sources in global priority order, and in the order
     # grabs try them for this series (override applied, blocked removed)
@@ -192,6 +194,7 @@ class SeriesUpdateIn(BaseModel):
     blocked_groups: list[str] | None = None
     upgrades_enabled: bool | None = None
     upgrade_cutoff: str | None = None
+    prefer_complete_volumes: bool | None = None
     merge_volumes: bool | None = None
 
 

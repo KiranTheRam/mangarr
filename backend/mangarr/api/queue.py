@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..automation import volume_gaps
+from ..automation import prefer_complete_volumes, volume_gaps
 from ..db import get_session
 from ..download.qbittorrent import QbtClient
 from ..jobs.tasks import (
@@ -269,7 +269,8 @@ async def _grab_volume(session: AsyncSession, body: GrabIn, values: dict[str, st
         if any(d.chapter_id is None or d.chapter_id in body.covered_chapter_ids or
                (d.direct_volume and d.direct_volume["number"] == book.number) for d in active):
             raise HTTPException(409, "A download already covers this volume")
-        dl = enqueue_volume(session, series, book, targets, link.external_id)
+        dl = enqueue_volume(session, series, book, targets, link.external_id,
+                            prefer=prefer_complete_volumes(series, values))
         await session.commit()
         return dl
 
@@ -287,10 +288,18 @@ async def grab(body: GrabIn, session: AsyncSession = Depends(get_session)):
             raise HTTPException(404, "Chapter not found")
         await _queue_series(session, chapter.series_id)
         await _verify_direct_availability(body.source_name, body.external_id, chapter.number)
-        series = await _queue_series(session, chapter.series_id)
-        dl = await enqueue_direct(
-            session, series, chapter, body.source_name, body.external_id, group=body.group
-        )
+        async with series_lock(chapter.series_id):
+            series = await _queue_series(session, chapter.series_id)
+            books = await session.scalars(select(Download.direct_volume).where(
+                Download.series_id == series.id, Download.status.in_(ACTIVE),
+                Download.direct_volume.is_not(None),
+            ))
+            if any(chapter.number in book["chapters"] or str(chapter.id) in book.get("originals", {})
+                   for book in books if book):
+                raise HTTPException(409, "An active volume already covers this chapter")
+            dl = await enqueue_direct(
+                session, series, chapter, body.source_name, body.external_id, group=body.group
+            )
     elif body.magnet:
         if values["qbittorrent_enabled"] != "true":
             raise HTTPException(400, "qBittorrent is not enabled in settings")

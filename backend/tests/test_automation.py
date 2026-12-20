@@ -1120,3 +1120,192 @@ async def test_history_filters_by_series_before_limiting(db_session):
     await db_session.commit()
     rows = await get_history(limit=1, series_id=series.id, session=db_session)
     assert [row.event for row in rows] == ["imported"]
+
+
+async def test_volume_preference_inherit_reset_and_validate(db_session):
+    from mangarr.api.settings import update_settings, get_settings
+    from mangarr.api.series import get_series
+
+    first = await _series(db_session, prefer_complete_volumes=True, merge_volumes=True)
+    second = await _series(db_session, prefer_complete_volumes=False)
+    third = await _series(db_session)
+    assert (await get_settings(db_session))["prefer_complete_volumes"] == "false"
+    values = await update_settings({"prefer_complete_volumes": "true"}, db_session)
+    assert [automation.prefer_complete_volumes(s, values) for s in [first, second, third]] == [True, False, True]
+    out = await update_series(second.id, SeriesUpdateIn(upgrades_enabled=True), db_session)
+    assert out.prefer_complete_volumes is False and out.global_prefer_complete_volumes
+    out = await update_series(second.id, SeriesUpdateIn(prefer_complete_volumes=None), db_session)
+    assert out.prefer_complete_volumes is None
+    await update_series(second.id, SeriesUpdateIn(prefer_complete_volumes=False), db_session)
+    for invalid in ({"prefer_complete_volumes": "yes"}, {"volume_recycle_days": "-1"},
+                    {"volume_recycle_days": "3651"}, {"reset_volume_overrides": "true"}):
+        with pytest.raises(HTTPException):
+            await update_settings(invalid, db_session)
+    assert first.prefer_complete_volumes and second.prefer_complete_volumes is False
+    saved = await update_settings({"prefer_complete_volumes": "false", "reset_volume_overrides": "true",
+                                   "volume_recycle_days": "0"}, db_session)
+    assert "reset_volume_overrides" not in saved
+    for s in [first, second, third]:
+        detail = await get_series(s.id, db_session)
+        assert detail.prefer_complete_volumes is None and not detail.global_prefer_complete_volumes
+    assert first.merge_volumes and second.upgrades_enabled
+
+
+@pytest.mark.parametrize("override,global_on,first", [
+    (None, True, True), (False, True, False), (True, False, True), (None, False, False),
+])
+async def test_volume_priority_and_fallback(db_session, book_series, override, global_on, first):
+    series, settings, _ = book_series
+    settings.update(prefer_complete_volumes=str(global_on).lower(), source_priority="other,atsumaru")
+    series.prefer_complete_volumes = override
+    registry.DIRECT_SOURCES["other"].listing = {79: ["Team"], 80: ["Team"], 81: ["Team"]}
+    assert await tasks.grab_missing_chapters(db_session, series, settings) == (2 if first else 3)
+    jobs = (await db_session.scalars(select(Download).order_by(Download.id))).all()
+    assert bool(jobs[0].direct_volume) == first
+    if first:
+        assert jobs[0].direct_volume["chapters"] == [79, 80]
+    assert jobs[-1].payload == "other-81-Team"
+    assert await tasks.grab_missing_chapters(db_session, series, settings) == 0
+
+
+async def _queue_overlap(session, book_series):
+    series, settings, _ = book_series
+    ch = next(c for c in series.chapters if c.number == 78)
+    ch.file_source = "other"
+    original = Path(ch.file_path)
+    with zipfile.ZipFile(original, "w") as archive:
+        archive.writestr("001.png", PNG + b"https://cdn.atsu.moe/0.png")
+    settings["prefer_complete_volumes"] = "true"
+    await session.commit()
+    assert await tasks.grab_missing_chapters(session, series, settings) == 1
+    job = await session.scalar(select(Download))
+    assert job.direct_volume["originals"][str(ch.id)][0] == 78
+    return job, original
+
+
+async def test_duplicate_recycled_and_retained_then_expired(db_session, book_series):
+    from mangarr.library import volume_recovery
+    from mangarr.models import RecycledChapter
+    from mangarr.library.matcher import archive_chapter_numbers
+
+    series, settings, _ = book_series
+    job, original = await _queue_overlap(db_session, book_series)
+    data = original.read_bytes()
+    await tasks._run_direct_download(db_session, job)
+    assert job.status == DownloadStatus.DONE
+    dest = tasks.volume_path(series, 21)
+    assert archive_chapter_numbers(dest) == {78, 79, 80}
+    assert not original.exists()
+    row = await db_session.scalar(select(RecycledChapter))
+    backup = Path(row.path)
+    assert backup.read_bytes() == data
+    await tasks.scan_series_folder(db_session, series)
+    assert {ch.number for ch in series.chapters if ch.file_path == str(dest)} == {78, 79, 80}
+    assert await tasks.grab_missing_chapters(db_session, series, settings) == 0
+    row.created_at = datetime.now(timezone.utc) - timedelta(days=32)
+    await db_session.commit()
+    for days in (0, 33):
+        await volume_recovery.expire_backups(db_session, days)
+        assert backup.exists()
+    await volume_recovery.expire_backups(db_session, 30)
+    assert not backup.exists() and dest.exists()
+
+
+@pytest.mark.parametrize("reason", ["changed", "different", "override", "shared", "new_book", "disabled"])
+async def test_volume_does_not_remove_uncertain_chapters(db_session, book_series, reason):
+    series, settings, source = book_series
+    job, original = await _queue_overlap(db_session, book_series)
+    if reason == "changed":
+        _cbz(original, 2)
+    elif reason == "different":
+        async def other_page(client, url):
+            return PNG + b"other" + url.encode()
+        source.download_page = other_page
+    elif reason == "override":
+        series.prefer_complete_volumes = False
+    elif reason == "disabled":
+        settings["prefer_complete_volumes"] = "false"
+    elif reason == "new_book":
+        next(ch for ch in series.chapters if ch.number == 78).volume = 22
+    else:
+        await _series(db_session, [_chapter(1, 1, downloaded=True, file_path=str(original))])
+    await db_session.commit()
+    await tasks._run_direct_download(db_session, job)
+    assert job.status == DownloadStatus.DONE and original.exists()
+    assert next(ch for ch in series.chapters if ch.number == 78).file_path == str(original)
+    if reason == "different":
+        assert await db_session.scalar(select(HistoryEvent).where(HistoryEvent.event == "volume_review"))
+
+
+async def test_volume_rolls_back_originals_if_install_fails(db_session, book_series, monkeypatch):
+    from mangarr.library import volume_recovery
+
+    job, original = await _queue_overlap(db_session, book_series)
+    previous = original.read_bytes()
+    dest = tasks.volume_path(book_series[0], 21)
+    recycle = volume_recovery.recycle
+
+    def fail_after_move(moves):
+        recycle(moves)
+        assert not original.exists()
+        raise OSError("simulated storage failure")
+
+    monkeypatch.setattr(volume_recovery, "recycle", fail_after_move)
+    await tasks._run_direct_download(db_session, job)
+    await db_session.refresh(job)
+    assert job.status == DownloadStatus.FAILED and "simulated" in job.error
+    assert original.read_bytes() == previous and not dest.exists()
+    assert await tasks._recover_direct_install(db_session, job)
+    assert original.read_bytes() == previous
+
+
+async def test_manual_chapter_cannot_duplicate_an_active_book(db_session, book_series):
+    from mangarr.api.queue import grab
+    from mangarr.schemas import GrabIn
+    await _queue_overlap(db_session, book_series)
+    for ch in book_series[0].chapters:
+        if ch.number in (78, 79, 80):
+            with pytest.raises(HTTPException, match="active volume"):
+                await grab(GrabIn(chapter_id=ch.id, source_name="other", external_id="test"), db_session)
+
+
+@pytest.mark.parametrize("change", ["book", "backup", "missing"])
+async def test_changed_or_missing_volume_protects_recovery_files(db_session, book_series, change):
+    from mangarr.library.volume_recovery import expire_backups
+    from mangarr.models import RecycledChapter
+
+    job, original = await _queue_overlap(db_session, book_series)
+    await tasks._run_direct_download(db_session, job)
+    row = await db_session.scalar(select(RecycledChapter))
+    row.created_at = datetime.now(timezone.utc) - timedelta(days=60)
+    backup = Path(row.path)
+    book = Path(row.volume_path)
+    if change == "missing":
+        book.unlink()
+    else:
+        (book if change == "book" else backup).write_bytes(b"new file")
+    await db_session.commit()
+    await expire_backups(db_session, 30)
+    assert backup.exists()
+
+
+async def test_volume_recovery_after_process_interruption(db_session, book_series):
+    from mangarr.library.volume_recovery import recycle
+    from mangarr.library.archive_members import archive_version
+
+    job, original = await _queue_overlap(db_session, book_series)
+    data = original.read_bytes()
+    path = tasks.volume_path(book_series[0], 21)
+    path.write_bytes(b"new file")
+    backup = path.parent / ".mangarr-recycle" / "test" / "chapter.cbz.bak"
+    moves = [{"original": str(original), "backup": str(backup),
+              "version": list(archive_version(original.stat()))}]
+    job.status = DownloadStatus.DOWNLOADING
+    job.direct_install = {"destination": str(path), "version": list(archive_version(path.stat())),
+                          "directory": list(archive_version(path.parent.stat())[:2]),
+                          "backup": None, "previous_versions": [], "recycle": moves}
+    await db_session.commit()
+    recycle(moves)
+    assert not original.exists()
+    assert await tasks._recover_direct_install(db_session, job)
+    assert original.read_bytes() == data and not backup.exists() and not path.exists()

@@ -21,6 +21,8 @@ CONTENT_SOURCE_NAMES = (
 
 DEFAULTS: dict[str, str] = {
     # Media management
+    "prefer_complete_volumes": "false",
+    "volume_recycle_days": "30",
     "preferred_title_language": "provider",
     "naming_template": "{series} - Ch. {chapter:04.1f}",
     "naming_template_no_volume": "{series} - Ch. {chapter:04.1f}",
@@ -141,6 +143,11 @@ def validate(values: dict[str, str]) -> None:
         validate_templates(values["torrent_query_templates"], required=True)
     if values.get("torrent_monitor_enabled", "false") not in {"true", "false"}:
         raise ValueError("torrent_monitor_enabled must be true or false")
+    if values.get("prefer_complete_volumes", "false") not in {"true", "false"}:
+        raise ValueError("prefer_complete_volumes must be true or false")
+    days = values.get("volume_recycle_days", "30")
+    if not days.isdecimal() or not 0 <= int(days) <= 3650:
+        raise ValueError("Volume recovery days must be a whole number from 0 to 3650")
     ImageOptimization.from_settings(values)
 
     for key in ("naming_template", "naming_template_no_volume"):

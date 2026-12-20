@@ -135,6 +135,8 @@ export interface SeriesDetail extends Series {
   blocked_groups: string[];
   upgrades_enabled: boolean;
   upgrade_cutoff: string;
+  prefer_complete_volumes: boolean | null;
+  global_prefer_complete_volumes: boolean;
   merge_volumes: boolean;
   // enabled download sources: global order, and the order grabs use here
   global_source_order: string[];

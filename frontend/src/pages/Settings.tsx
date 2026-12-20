@@ -734,6 +734,45 @@ export function ImageOptimizationSettings({ form, setForm }: {
   );
 }
 
+export function VolumeSettings({ form, saved, setForm }: {
+  form: SettingsType;
+  saved?: SettingsType;
+  setForm: (form: SettingsType) => void;
+}) {
+  return <>
+    <div className="form-row">
+      <label>Prefer complete volumes</label>
+      <Toggle label="Prefer complete volumes" on={form.prefer_complete_volumes === "true"}
+        onChange={(enabled) => {
+          const next: SettingsType = { ...form, prefer_complete_volumes: String(enabled) };
+          delete next.reset_volume_overrides;
+          setForm(next);
+        }} />
+    </div>
+    <p className="section-hint">
+      Try mapped books before individual chapters. When a book contains the same pages,
+      move duplicate Mangarr chapter downloads to the recovery folder.
+    </p>
+    {saved && form.prefer_complete_volumes !== saved.prefer_complete_volumes && (
+      <div className="form-row">
+        <label>
+          <input type="checkbox" checked={form.reset_volume_overrides === "true"}
+            onChange={(e) => setForm({ ...form, reset_volume_overrides: String(e.target.checked) })} />
+          {" "}Reset all series overrides to follow this global setting on save
+        </label>
+      </div>
+    )}
+    <div className="form-row">
+      <label htmlFor="volume-recycle">Keep replaced chapters (days)</label>
+      <input id="volume-recycle" type="number" min={0} max={3650}
+        value={form.volume_recycle_days ?? "30"} onChange={(e) => setForm({ ...form, volume_recycle_days: e.target.value })} />
+    </div>
+    <p className="section-hint">
+      Set to 0 to keep backups indefinitely. Each series stores them in .mangarr-recycle.
+    </p>
+  </>;
+}
+
 export default function Settings() {
   const queryClient = useQueryClient();
   const { data: saved, isLoading, error: loadError, refetch: retryLoad } = useQuery({
@@ -750,6 +789,7 @@ export default function Settings() {
     mutationFn: () => api.put<SettingsType>("/settings", form),
     onSuccess: (data) => {
       queryClient.setQueryData(["settings"], data);
+      queryClient.invalidateQueries({ queryKey: ["series"] });
       setForm(data);
     },
   });
@@ -886,6 +926,7 @@ export default function Settings() {
             <label>Chapter naming (no volume)</label>
             {text("naming_template_no_volume")}
           </div>
+          <VolumeSettings form={form} saved={saved} setForm={setForm} />
           <div className="form-row">
             <label>Monitor interval (minutes)</label>
             {text("monitor_interval_minutes")}

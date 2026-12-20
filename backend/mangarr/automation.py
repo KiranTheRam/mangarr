@@ -205,13 +205,23 @@ def select_for_series(chapters: Sequence[Release], series: Series) -> list[Relea
     )
 
 
+def prefer_complete_volumes(series: Series, values: dict[str, str]) -> bool:
+    if series.prefer_complete_volumes is not None:
+        return series.prefer_complete_volumes
+    return values.get("prefer_complete_volumes") == "true"
+
+
+def confirmed_volume(ch: Chapter, number: int) -> bool:
+    return (ch.volume == number and not ch.excluded
+            and (ch.volume_locked or ch.volume_source in {"manual", "viz", "wikipedia"}))
+
+
 def volume_gaps(series: Series, number: int) -> list[Chapter]:
     """Only explicit, independently mapped chapters can justify a whole book.
     Never extrapolate from page count, the book index or disk distribution."""
     return sorted((
         ch for ch in series.chapters
-        if ch.volume == number and not ch.excluded and not ch.downloaded and not ch.file_path
-        and (ch.volume_locked or ch.volume_source in {"manual", "viz", "wikipedia"})
+        if confirmed_volume(ch, number) and not ch.downloaded and not ch.file_path
     ), key=lambda ch: ch.number)
 
 

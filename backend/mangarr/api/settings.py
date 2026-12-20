@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import kavita, notifications, settings_service
+from ..models import Series
 from ..db import get_session
 from ..download.qbittorrent import QbtError, test_connection
 from ..schemas import (
@@ -62,6 +64,17 @@ async def update_settings(
         settings_service.validate(merged)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+    # This is a one-shot action. Never store it or return it in GET settings.
+    reset = to_save.pop("reset_volume_overrides", "false")
+    if reset not in {"true", "false"}:
+        raise HTTPException(422, "reset_volume_overrides must be true or false")
+    if reset == "true":
+        if merged["prefer_complete_volumes"] == current["prefer_complete_volumes"]:
+            raise HTTPException(409, "Only reset overrides when changing the global volume preference")
+        await session.execute(update(Series).where(
+            Series.prefer_complete_volumes.is_not(None),
+        ).values(prefer_complete_volumes=None))
+    # set_many commits both changes together.
     await settings_service.set_many(session, to_save)
     # apply a changed monitor interval immediately (no restart needed)
     if "monitor_interval_minutes" in to_save:

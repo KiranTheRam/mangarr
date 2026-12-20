@@ -105,6 +105,7 @@ class Series(Base):
     upgrades_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     upgrade_cutoff: Mapped[str] = mapped_column(String, default="")
     # pack each complete volume's chapter files into one volume archive
+    prefer_complete_volumes: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     merge_volumes: Mapped[bool] = mapped_column(Boolean, default=False)
     # last scheduled monitor pass; finished, complete series are checked less
     last_monitored_at: Mapped[datetime | None] = mapped_column(
@@ -266,6 +267,18 @@ class Download(Base):
 
     series: Mapped[Series | None] = relationship()
     chapter: Mapped[Chapter | None] = relationship()
+
+
+class RecycledChapter(Base):
+    __tablename__ = "recycled_chapters"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    path: Mapped[str] = mapped_column(String, unique=True)
+    version: Mapped[list] = mapped_column(JSON)
+    volume_path: Mapped[str] = mapped_column(String)
+    volume_version: Mapped[list] = mapped_column(JSON)
+    number: Mapped[float] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 class HistoryEvent(Base):

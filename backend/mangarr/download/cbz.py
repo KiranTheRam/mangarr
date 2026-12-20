@@ -4,7 +4,9 @@ Komga and Kavita)."""
 import json
 import re
 import zipfile
+from collections.abc import Iterable, Sized
 from pathlib import Path
+from typing import Protocol
 from xml.etree.ElementTree import Element, SubElement, tostring
 from xml.dom import minidom
 
@@ -72,8 +74,12 @@ def build_comicinfo(
     return minidom.parseString(rough).toprettyxml(indent="  ")
 
 
+class PageCollection(Iterable[bytes], Sized, Protocol):
+    """The archive writer may iterate twice to record optimization metadata."""
+
+
 def write_cbz(
-    dest: Path, pages: list[bytes], comicinfo_xml: str,
+    dest: Path, pages: PageCollection, comicinfo_xml: str,
     *, original_signature: PageSignature | None = None, volume_chapters: list[float] | None = None,
 ) -> Path:
     """Writes ordered page images + ComicInfo.xml into a .cbz at dest."""
