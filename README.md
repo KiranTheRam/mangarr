@@ -353,6 +353,10 @@ NextPanel or scripts) their own keys, create named keys under **Settings → API
 Keys**; any of them authenticates `/api/v1` calls via `X-Api-Key` and can be
 revoked independently.
 
+The API reference is at `/api/v1/docs` and the OpenAPI schema is at
+`/api/v1/openapi.json`. Use `GET /api/v1/history?series_id=…` to inspect
+one series. Named keys have full access, including settings and other keys.
+
 ### Browser access and upgrading
 
 If Mangarr has no browser login, the first visit after installing or upgrading

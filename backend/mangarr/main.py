@@ -57,7 +57,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Mangarr", version=__version__, lifespan=lifespan)
 app.middleware("http")(access_boundary)
 
-api = FastAPI(dependencies=[Depends(require_api_access)])
+api = FastAPI(title="Mangarr API", version=__version__, dependencies=[Depends(require_api_access)])
 api.include_router(series.router)
 api.include_router(library_import.router)
 api.include_router(library.router)

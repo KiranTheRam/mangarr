@@ -268,13 +268,16 @@ async def grab(body: GrabIn, session: AsyncSession = Depends(get_session)):
 
 
 @router.get("/history", response_model=list[HistoryOut])
-async def get_history(limit: int = 100, session: AsyncSession = Depends(get_session)):
-    result = await session.execute(
+async def get_history(
+    limit: int = 100, session: AsyncSession = Depends(get_session), series_id: int | None = None,
+):
+    query = (
         select(HistoryEvent, Series.title)
         .outerjoin(Series, HistoryEvent.series_id == Series.id)
-        .order_by(HistoryEvent.id.desc())
-        .limit(limit)
     )
+    if series_id is not None:
+        query = query.where(HistoryEvent.series_id == series_id)
+    result = await session.execute(query.order_by(HistoryEvent.id.desc()).limit(limit))
     items = []
     for ev, series_title in result.all():
         out = HistoryOut.model_validate(ev)

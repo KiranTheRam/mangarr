@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
-from fastapi import Depends, Header, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import APIKeyHeader
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,6 +10,7 @@ from ..db import get_session
 from ..models import ApiKey, utcnow
 
 _api_key: str | None = None
+_key_header = APIKeyHeader(name="X-Api-Key", auto_error=False)
 
 
 def get_api_key() -> str:
@@ -33,12 +35,12 @@ def _as_utc(value: datetime) -> datetime:
 
 async def require_api_access(
     request: Request,
-    x_api_key: str = Header(default=""),
+    x_api_key: str | None = Depends(_key_header),
     session: AsyncSession = Depends(get_session),
 ) -> None:
     if not x_api_key and getattr(request.state, "browser_session", False):
         return
-    await require_api_key(x_api_key, session)
+    await require_api_key(x_api_key or "", session)
 
 
 async def require_api_key(x_api_key: str, session: AsyncSession) -> None:

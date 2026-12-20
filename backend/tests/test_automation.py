@@ -914,3 +914,14 @@ async def test_unmonitor_mode_unmonitors_finished_complete_series(db_session, mo
     assert series.last_monitored_at is not None
     events = (await db_session.execute(select(HistoryEvent.event))).scalars().all()
     assert events == ["unmonitored"]
+
+
+async def test_history_filters_by_series_before_limiting(db_session):
+    from mangarr.api.queue import get_history
+
+    series = await _series(db_session)
+    db_session.add_all([HistoryEvent(series_id=series.id, event="imported"),
+                        HistoryEvent(event="unrelated")])
+    await db_session.commit()
+    rows = await get_history(limit=1, series_id=series.id, session=db_session)
+    assert [row.event for row in rows] == ["imported"]
