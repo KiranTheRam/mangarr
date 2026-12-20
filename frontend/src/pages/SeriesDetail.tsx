@@ -105,6 +105,15 @@ function InteractiveSearch({
   }, [activeSource, sourceNames]);
 
   const grabRelease = (release: Release) => {
+    if (release.kind === "volume") {
+      return api.post("/queue/grab", {
+        series_id: seriesId,
+        volume_number: release.volume_number,
+        covered_chapter_ids: release.covered_chapter_ids,
+        source_name: release.source_name,
+        external_id: release.external_id,
+      });
+    }
     if (release.kind === "direct") {
       const directChapterId = release.chapter_id ?? soleChapterId;
       if (directChapterId == null) {
@@ -257,6 +266,9 @@ function InteractiveSearch({
                     ) : (
                       r.title
                     )}
+                    {r.title_matches_series === false && (
+                      <div style={{ color: "var(--danger)" }}>No matching series title found</div>
+                    )}
                   </td>
                   <td className="cell-size">{r.kind === "torrent" ? formatBytes(r.size_bytes) : "—"}</td>
                   <td className="cell-peers">{r.kind === "torrent" ? `${r.seeders}/${r.leechers}` : "—"}</td>
@@ -267,9 +279,15 @@ function InteractiveSearch({
                       disabled={
                         grab.isPending ||
                         grabSelected.isPending ||
+                        (r.kind === "volume" && r.covered_chapter_ids.length === 0) ||
                         (r.kind === "direct" && (r.chapter_id ?? soleChapterId) == null)
                       }
-                      onClick={() => grab.mutate(r)}
+                      onClick={() => {
+                        if (r.title_matches_series === false && !window.confirm(
+                          `This release may belong to another series. Grab “${r.title}” anyway?`,
+                        )) return;
+                        grab.mutate(r);
+                      }}
                     >
                       <Icon name="download" />
                     </button>

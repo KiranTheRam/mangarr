@@ -179,9 +179,12 @@ export interface FolderPreview {
 }
 
 export interface Release {
-  kind: "direct" | "torrent";
+  kind: "direct" | "volume" | "torrent";
+  volume_number: number | null;
+  covered_chapter_ids: number[];
   source_name: string;
   title: string;
+  title_matches_series: boolean | null;
   chapter_id: number | null;
   chapter_number: number | null;
   external_id: string;

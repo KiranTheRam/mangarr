@@ -14,15 +14,15 @@ Pages are WebP for older uploads and AVIF for recent ones; both are kept as
 served (Kavita and Komga read them directly).
 """
 
-import logging
 import re
+from math import isfinite
 from urllib.parse import urljoin
 
 import httpx
 
 from .. import USER_AGENT
 from ..util import RateLimiter, rl_request
-from .base import DirectSource, SourceChapter, SourceSeries
+from .base import DirectSource, SourceChapter, SourceSeries, SourceVolume, is_volume_release
 
 SITE_URL = "https://atsu.moe"
 CDN_URL = "https://cdn.atsu.moe"
@@ -36,17 +36,27 @@ _SEASON_TITLE = re.compile(
     r"(?:season|s)\s*(\d+)\s*$",
     re.IGNORECASE,
 )
-_VOLUME_TITLE = re.compile(r"^\s*vol(?:ume)?\.?\s*\d+\b", re.IGNORECASE)
-_CHAPTER_TITLE = re.compile(r"\b(?:chapter|ch\.?)\s*\d", re.IGNORECASE)
+_VOLUME_TITLE = re.compile(r"^\s*v(?:ol(?:ume)?)?\.?\s*#?(\d+)\b", re.I)
+_CHAPTER_TITLE = re.compile(r"\b(?:chapter|ch\.?|episode|ep\.?)\s*#?(\d+(?:\.\d+)?)\b", re.I)
+_EXTRA = re.compile(r"\b(?:extras?|bonus|omake|afterword|special)\b", re.I)
+_RANGE = re.compile(r"\s*(?:[-–—&,+]|to)\s*\d", re.I)
 
-log = logging.getLogger(__name__)
+
+def _book_label(title: str) -> int | None:
+    """Recognize a book prefix, including ambiguous subtitled uploads."""
+    match = _VOLUME_TITLE.match(title)
+    if not match:
+        return None
+    chapter = _CHAPTER_TITLE.search(title)
+    if chapter and not _RANGE.match(title, chapter.end()):
+        return None
+    return int(match[1])
 
 
-def _whole_volume(title: str) -> bool:
-    # Atsumaru puts both chapters and whole books in `chapters`, using the
-    # volume number as `number` for books. SourceChapter.volume means the
-    # containing volume of ONE chapter; it cannot represent a whole book.
-    return bool(_VOLUME_TITLE.match(title) and not _CHAPTER_TITLE.search(title))
+def _numbered_extra(title: str, number: float) -> bool:
+    # "Volume 3 Extras" at chapter 13.1 is a real release. An afterword
+    # using only the book's integer index has no distinct chapter identity.
+    return not number.is_integer() and bool(_EXTRA.search(title))
 
 
 class AtsumaruSource(DirectSource):
@@ -123,29 +133,41 @@ class AtsumaruSource(DirectSource):
         }
 
     async def list_chapters(self, external_id: str) -> list[SourceChapter]:
+        return [r for r in await self.list_releases(external_id) if isinstance(r, SourceChapter)]
+
+    async def list_releases(self, external_id: str) -> list[SourceChapter | SourceVolume]:
         groups = await self._groups(external_id)
         info = await self._get("/api/manga/info", params={"mangaId": external_id})
         copies: list[tuple[float, int, int, dict]] = []
-        skipped_volumes = 0
+        volumes = []
         for index, item in enumerate(info.get("chapters") or []):
             if not isinstance(item, dict) or not item.get("id") or not item.get("pageCount"):
                 continue
-            if _whole_volume(str(item.get("title") or "")):
-                skipped_volumes += 1
-                continue
             try:
                 number = float(item["number"])
-            except (KeyError, TypeError, ValueError):
+                pages = int(item["pageCount"])
+            except (KeyError, TypeError, ValueError, OverflowError):
                 continue
+            if pages <= 0 or not isfinite(number):
+                continue
+            title = str(item.get("title") or "")
+            volume = _book_label(title)
+            if volume is not None and not _numbered_extra(title, number):
+                # A bare book label is positive evidence. Ambiguous subtitles,
+                # conflicting numbers and chapter ranges cannot prove coverage.
+                if volume > 0 and volume == number and is_volume_release(title):
+                    volumes.append(SourceVolume(
+                        self.name, f"{external_id}|{item['id']}", volume, pages,
+                        group=groups.get(item.get("scanId"), (0, ""))[1],
+                        url=f"{SITE_URL}/read/{external_id}/{item['id']}",
+                    ))
+                continue
+            if _VOLUME_TITLE.match(title) and (explicit := _CHAPTER_TITLE.search(title)):
+                if _RANGE.match(title, explicit.end()):
+                    continue
+                number = float(explicit[1])
             group_rank = groups.get(item.get("scanId"), (len(groups), ""))[0]
             copies.append((number, group_rank, index, item))
-
-        if skipped_volumes:
-            log.warning(
-                "Atsumaru %s: skipped %d whole-volume release(s); volume numbers "
-                "cannot be matched to chapter downloads",
-                external_id, skipped_volumes,
-            )
 
         # Some mirrors expose both season-local copies ("Chapter 0 S2") and
         # an otherwise-identical zero-based overall run. Normalize both to
@@ -200,7 +222,9 @@ class AtsumaruSource(DirectSource):
                     group=groups.get(item.get("scanId"), (0, ""))[1],
                 )
             )
-        return chapters
+        group_ranks = {name: rank for rank, name in groups.values()}
+        volumes.sort(key=lambda v: (v.number, group_ranks.get(v.group, len(groups))))
+        return [*chapters, *volumes]
 
     async def get_pages(self, chapter_external_id: str) -> list[str]:
         return self._page_urls(await self._read_chapter(chapter_external_id))
@@ -210,11 +234,24 @@ class AtsumaruSource(DirectSource):
         # or an upload whose label changed after it was queued. Check the
         # reader response before fetching any images or writing a chapter CBZ.
         chapter = await self._read_chapter(external_id)
-        if _whole_volume(str(chapter.get("title") or "")):
+        title = str(chapter.get("title") or "")
+        if _book_label(title) is not None and not _numbered_extra(title, float(number)):
             raise ValueError(
                 f"Atsumaru returned a whole volume for chapter {number:g}; "
                 "a volume number is not a chapter number"
             )
+        if _VOLUME_TITLE.match(title) and (explicit := _CHAPTER_TITLE.search(title)):
+            if _RANGE.match(title, explicit.end()) or float(explicit[1]) != number:
+                raise ValueError("Atsumaru chapter label changed after selection")
+        return self._page_urls(chapter)
+
+    async def get_pages_for_volume(self, external_id: str, volume: int) -> list[str]:
+        chapter = await self._read_chapter(external_id)
+        title = str(chapter.get("title") or "")
+        if (not is_volume_release(title) or _book_label(title) != volume
+                or chapter.get("number") not in (volume, str(volume))
+                or str(chapter.get("id")) != external_id.partition("|")[2]):
+            raise ValueError("Atsumaru volume identity changed after selection")
         return self._page_urls(chapter)
 
     async def _read_chapter(self, chapter_external_id: str) -> dict:
@@ -226,13 +263,22 @@ class AtsumaruSource(DirectSource):
 
     @staticmethod
     def _page_urls(chapter: dict) -> list[str]:
-        pages = [
-            page
-            for page in chapter.get("pages") or []
-            if isinstance(page, dict) and page.get("image")
-        ]
-        pages.sort(key=lambda page: page.get("number") or 0)
-        return [urljoin(f"{CDN_URL}/", page["image"]) for page in pages]
+        # CDN filenames are often randomized. Only the reader's numeric
+        # sequence is authoritative. Don't silently compact a broken run.
+        pages: dict[int, str] = {}
+        for page in chapter.get("pages") or []:
+            if not isinstance(page, dict) or not page.get("image"):
+                continue
+            raw = str(page.get("number"))
+            if not raw.isdecimal() or int(raw) in pages:
+                raise ValueError("Invalid or duplicate Atsumaru page number")
+            pages[int(raw)] = urljoin(f"{CDN_URL}/", page["image"])
+        if not pages:
+            return []
+        first = min(pages)
+        if first not in (0, 1) or max(pages) - first + 1 != len(pages):
+            raise ValueError("Incomplete Atsumaru page sequence")
+        return [pages[i] for i in sorted(pages)]
 
     # download_page inherited: rate-limited image fetch with back-off + Referer
 

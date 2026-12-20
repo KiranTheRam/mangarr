@@ -356,10 +356,13 @@ class MetadataResult(BaseModel):
 
 
 class ReleaseOut(BaseModel):
-    """Interactive-search result: either a direct source chapter or a torrent."""
-    kind: str  # direct | torrent
+    """A direct chapter, a whole book with mapped gaps, or a torrent."""
+    kind: str  # direct | volume | torrent
+    volume_number: int | None = None
+    covered_chapter_ids: list[int] = Field(default_factory=list)
     source_name: str
     title: str
+    title_matches_series: bool | None = None  # torrent title check only
     chapter_id: int | None = None
     chapter_number: float | None = None
     external_id: str = ""  # direct: source chapter id
@@ -372,6 +375,8 @@ class ReleaseOut(BaseModel):
 
 
 class GrabIn(BaseModel):
+    volume_number: int | None = Field(None, gt=0)
+    covered_chapter_ids: list[int] = Field(default_factory=list)
     # direct grab
     chapter_id: int | None = None
     source_name: str | None = None

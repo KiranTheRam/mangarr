@@ -8,7 +8,7 @@ from pathlib import Path
 from xml.etree.ElementTree import Element, SubElement, tostring
 from xml.dom import minidom
 
-from ..library.matcher import PAGE_PROVENANCE_NAME, PageSignature, page_bytes_signature
+from ..library.matcher import PAGE_PROVENANCE_NAME, VOLUME_COVERAGE_PREFIX, PageSignature, page_bytes_signature
 
 EXT_BY_SIGNATURE = {
     b"\xff\xd8\xff": ".jpg",
@@ -74,7 +74,7 @@ def build_comicinfo(
 
 def write_cbz(
     dest: Path, pages: list[bytes], comicinfo_xml: str,
-    *, original_signature: PageSignature | None = None,
+    *, original_signature: PageSignature | None = None, volume_chapters: list[float] | None = None,
 ) -> Path:
     """Writes ordered page images + ComicInfo.xml into a .cbz at dest."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -83,6 +83,11 @@ def write_cbz(
     try:
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as zf:
             zf.writestr("ComicInfo.xml", comicinfo_xml)
+            if volume_chapters:
+                coverage = VOLUME_COVERAGE_PREFIX + " ".join(map(str, volume_chapters)).encode("ascii")
+                if len(coverage) > zipfile.ZIP_MAX_COMMENT:
+                    raise ValueError("Volume coverage exceeds the CBZ comment limit")
+                zf.comment = coverage
             if original_signature is not None:
                 zf.writestr(PAGE_PROVENANCE_NAME, json.dumps({
                     "version": 1, "original": original_signature,

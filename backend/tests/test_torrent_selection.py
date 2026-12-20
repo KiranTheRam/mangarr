@@ -205,3 +205,10 @@ async def test_volume_pack_without_volume_map_does_not_claim_exact_coverage():
     # Without a chapter-to-volume map there is no safe exact exclusion set.
     # Guessing here would suppress direct grabs for chapters the pack may omit.
     assert selected is None
+
+
+def test_longer_alias_must_also_match_whole_words():
+    series = Series(title="Nana", sort_title="nana")
+    assert not release_matches_series("Nanatsu no Taizai | The Seven Deadly Sins (Digital)", series)
+    assert not release_matches_series("Banana Fish v01", series)
+    assert release_matches_series("[Group] NANA - v01-21 (Digital)", series)

@@ -114,6 +114,7 @@ async def download_chapter_to_cbz(
     cancel_cb: CancelCallback | None = None,
     web_url: str = "",
     optimization: ImageOptimization = ImageOptimization(),
+    volume_job: dict | None = None,
 ) -> None:
     """Fetches all pages of a chapter and writes the CBZ to dest_path.
     progress_cb(done, total) is called as pages finish."""
@@ -128,7 +129,12 @@ async def download_chapter_to_cbz(
     if proxy_enabled:
         validate_proxy_url(proxy_url, f"{source.name} content proxy")
 
-    page_urls = await source.get_pages_for_chapter(chapter_external_id, chapter.number)
+    if volume_job:
+        page_urls = await source.get_pages_for_volume(chapter_external_id, volume_job["number"])
+        if len(page_urls) != volume_job["pages"]:
+            raise ValueError("Volume page count differs from the selected release")
+    else:
+        page_urls = await source.get_pages_for_chapter(chapter_external_id, chapter.number)
     if not page_urls:
         raise RuntimeError(f"{source.name} returned no pages for chapter {chapter.number}")
     if len(page_urls) > MAX_CHAPTER_PAGES:
@@ -268,15 +274,18 @@ async def download_chapter_to_cbz(
     localized_series = provider_title if provider_title and series.title != provider_title else None
     comicinfo = build_comicinfo(
         series=series.title,
-        number=chapter.number,
-        volume=chapter.volume,
-        title=chapter.title,
-        summary=series.description if chapter.number in (0, 1) else "",
+        number=None if volume_job else chapter.number,
+        volume=volume_job["number"] if volume_job else chapter.volume,
+        title=f"Volume {volume_job['number']}" if volume_job else chapter.title,
+        summary=series.description if not volume_job and chapter.number in (0, 1) else "",
         web=web_url,
         page_count=len(pages),
         localized_series=localized_series,
     )
-    if original_signature is None:
+    if volume_job:
+        write_cbz(dest_path, complete_pages, comicinfo, original_signature=original_signature,
+                  volume_chapters=volume_job["chapters"])
+    elif original_signature is None:
         write_cbz(dest_path, complete_pages, comicinfo)
     else:
         write_cbz(dest_path, complete_pages, comicinfo, original_signature=original_signature)

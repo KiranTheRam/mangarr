@@ -916,6 +916,201 @@ async def test_unmonitor_mode_unmonitors_finished_complete_series(db_session, mo
     assert events == ["unmonitored"]
 
 
+async def test_paused_series_keeps_prologue_and_uncollected_chapters_separate(db_session, monkeypatch):
+    from mangarr.sources.base import ChapterMetadata
+
+    class Catalog(ListingSource):
+        async def get_chapter_metadata(self, external_id):
+            return [ChapterMetadata("viz", n, v) for n, v in [(0.1, 1), (0.2, 1), (1, 2), (80, 21)]]
+
+    class Community(ListingSource):
+        async def get_volume_map(self, external_id):
+            return {81: 22, 82: 22}
+
+        async def list_chapters(self, external_id):
+            return [SourceChapter("mangadex", "81", 81, volume=22),
+                    SourceChapter("mangadex", "v", 21, title="Volume 21")]
+
+    sources = {"viz": Catalog("viz", {}), "mangadex": Community("mangadex", {})}
+    monkeypatch.setattr(registry, "DIRECT_SOURCES", sources)
+    series = await _series(db_session, [
+        _chapter(1, 2, title="Volume 1", title_source="atsumaru"),
+        _chapter(2, 2, title="Volume 2", title_source="atsumaru", title_locked=True),
+        _chapter(81, 22, volume_source="mangadex"),
+        _chapter(82, 22, volume_source="manual", volume_locked=True),
+    ], links=list(sources), monitored=True, status=SeriesStatus.HIATUS, total_volumes=21,
+        folder_name="Test Series")
+    folder = Path(series.root_folder.path) / series.folder_name
+    first = _cbz(folder / "Test Series - Vol. 01.cbz", 3)
+    last = _cbz(folder / "Test Series - Vol. 21.cbz", 4)
+    for _ in range(2):
+        await tasks.update_chapters(db_session, series, _values(*sources))
+        by_number = {c.number: c for c in series.chapters}
+        assert set(by_number) == {0.1, 0.2, 1, 2, 80, 81, 82}
+        assert by_number[0.1].volume == 1 and by_number[0.1].volume_source == "viz"
+        assert by_number[0.2].available_sources == ""
+        assert by_number[1].title == "" and by_number[2].title == "Volume 2"
+        assert by_number[80].volume == 21
+        assert by_number[81].volume is None and by_number[81].available_sources == "mangadex"
+        assert by_number[82].volume == 22
+        await tasks.scan_series_folder(db_session, series)
+        assert by_number[0.1].file_path == by_number[0.2].file_path == str(first)
+        assert by_number[80].file_path == str(last)
+        assert not by_number[81].downloaded
+    series.status = SeriesStatus.RELEASING
+    await tasks.update_chapters(db_session, series, _values(*sources))
+    assert by_number[81].volume == 22
+
+
+@pytest.fixture
+async def book_series(db_session, monkeypatch):
+    from mangarr.sources.atsumaru import AtsumaruSource
+
+    source = AtsumaruSource()
+    settings = _values("atsumaru", "other") | {"qbittorrent_enabled": "false"}
+
+    async def catalog(path, params=None):
+        if path == "/api/manga/page":
+            return {"mangaPage": {"scanlators": []}}
+        if path == "/api/manga/info":
+            return {"chapters": [{"id": "v", "number": 21, "title": "Volume 21", "pageCount": 3}]}
+        assert path == "/api/read/chapter"
+        return {"readChapter": {"id": "v", "number": 21, "title": "Volume 21", "pages": [
+            {"number": n, "image": f"/{n}.png"} for n in (2, 0, 1)
+        ]}}
+
+    async def page(client, url):
+        return PNG + url.encode()
+
+    async def apply_settings(session):
+        return settings
+
+    monkeypatch.setattr(source, "_get", catalog)
+    monkeypatch.setattr(source, "download_page", page)
+    monkeypatch.setattr(registry, "apply_settings", apply_settings)
+    monkeypatch.setattr(registry, "DIRECT_SOURCES", {
+        "atsumaru": source, "other": ListingSource("other", {}),
+    })
+    folder = Path(db_session.info["library"].path) / "Test Series"
+    existing = _cbz(folder / "Test Series - Ch. 0078.cbz", 1)
+    series = await _series(db_session, [
+        _chapter(21, 7, volume_source="viz"),
+        _chapter(78, 21, volume_source="viz", downloaded=True, file_path=str(existing)),
+        _chapter(79, 21, volume_source="viz"),
+        _chapter(80, 21, volume_source="manual"),
+        _chapter(80.5, 21, volume_source="disk-inferred"),
+        _chapter(81, None),
+    ], links=["atsumaru", "other"], monitored=True, folder_name="Test Series")
+    try:
+        yield series, settings, source
+    finally:
+        await source._client.aclose()
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_one_book_fills_only_mapped_gaps_and_survives_rescan(db_session, book_series, manual):
+    from mangarr.api.queue import grab
+    from mangarr.schemas import GrabIn
+    from xml.etree import ElementTree
+
+    series, settings, source = book_series
+    cache = {}
+    await tasks.update_chapters(db_session, series, settings, cache)
+    chapters = {ch.number: ch for ch in series.chapters}
+    assert {n for n, ch in chapters.items() if ch.available_sources} == {79, 80}
+    original = Path(chapters[78].file_path).read_bytes()
+    if manual:
+        results = await search_releases(
+            chapter_id=[chapters[79].id], include_torrents=False, session=db_session,
+        )
+        assert len(results) == 1 and results[0].kind == "volume"
+        release = results[0]
+        assert release.covered_chapter_ids == [chapters[79].id, chapters[80].id]
+        body = GrabIn(series_id=series.id, volume_number=release.volume_number,
+                      source_name=release.source_name, external_id=release.external_id,
+                      covered_chapter_ids=release.covered_chapter_ids)
+        with pytest.raises(HTTPException, match="coverage changed"):
+            await grab(body.model_copy(update={"covered_chapter_ids": [chapters[21].id]}), db_session)
+        await grab(body, db_session)
+        with pytest.raises(HTTPException, match="already covers"):
+            await grab(body, db_session)
+    else:
+        assert await tasks.grab_missing_chapters(db_session, series, settings, chapter_cache=cache) == 1
+    assert await tasks.grab_missing_chapters(db_session, series, settings, chapter_cache=cache) == 0
+    job = (await db_session.scalars(select(Download))).one()
+    assert job.direct_volume["chapters"] == [79, 80]
+    await tasks._run_direct_download(db_session, job)
+    assert job.status == DownloadStatus.DONE, job.error
+    assert chapters[79].file_path == chapters[80].file_path
+    path = Path(chapters[79].file_path)
+    assert path.name == "Test Series - Vol. 21.cbz"
+    with zipfile.ZipFile(path) as z:
+        info = ElementTree.fromstring(z.read("ComicInfo.xml"))
+        assert info.find("Number") is None
+        assert info.findtext("Volume") == "21" and info.findtext("PageCount") == "3"
+        assert z.read("001.png").endswith(b"/0.png")
+    await tasks.scan_series_folder(db_session, series)
+    assert {n for n, ch in chapters.items() if ch.downloaded} == {78, 79, 80}
+    assert Path(chapters[78].file_path).read_bytes() == original
+
+
+async def test_book_is_last_resort_and_does_not_overwrite_existing_file(db_session, book_series):
+    series, settings, source = book_series
+    registry.DIRECT_SOURCES["other"].listing = {79: ["Team"]}
+    assert await tasks.grab_missing_chapters(db_session, series, settings) == 2
+    jobs = (await db_session.scalars(select(Download).order_by(Download.id))).all()
+    assert jobs[0].source_name == "other"
+    assert jobs[1].direct_volume["chapters"] == [80]
+    path = tasks.volume_path(series, 21)
+    path.write_bytes(b"user file")
+    await tasks._run_direct_download(db_session, jobs[1])
+    await db_session.refresh(jobs[1])
+    assert jobs[1].status == DownloadStatus.FAILED
+    assert path.read_bytes() == b"user file"
+
+
+@pytest.mark.parametrize("change", ["page_count", "coverage", "volume"])
+async def test_book_stale_or_incomplete_never_published(db_session, book_series, monkeypatch, change):
+    series, settings, source = book_series
+    assert await tasks.grab_missing_chapters(db_session, series, settings) == 1
+    job = (await db_session.scalars(select(Download))).one()
+    path = tasks.volume_path(series, 21)
+    read = source._read_chapter
+
+    async def changed(external_id):
+        data = await read(external_id)
+        if change == "page_count":
+            data["pages"] = data["pages"][1:]
+        elif change == "volume":
+            data["title"] = "Volume 12"
+        else:
+            next(c for c in series.chapters if c.number == 80).volume = 22
+            await db_session.commit()
+        return data
+
+    monkeypatch.setattr(source, "_read_chapter", changed)
+    await tasks._run_direct_download(db_session, job)
+    await db_session.refresh(job)
+    assert job.status == DownloadStatus.FAILED
+    assert not path.exists()
+
+
+async def test_guess_only_book_needs_confirmation(db_session, book_series):
+    series, settings, source = book_series
+    for ch in series.chapters:
+        ch.volume_source = "disk-inferred"
+    await db_session.commit()
+    assert await tasks.grab_missing_chapters(db_session, series, settings) == 0
+    releases = await search_releases(series_id=series.id, include_torrents=False, session=db_session)
+    assert len(releases) == 1
+    assert releases[0].kind == "volume" and releases[0].covered_chapter_ids == []
+    target = next(ch for ch in series.chapters if ch.number == 79)
+    target.volume_locked = True
+    await db_session.commit()
+    assert await tasks.grab_missing_chapters(db_session, series, settings) == 1
+    assert (await db_session.scalar(select(Download))).direct_volume["chapters"] == [79]
+
+
 async def test_history_filters_by_series_before_limiting(db_session):
     from mangarr.api.queue import get_history
 

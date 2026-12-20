@@ -249,6 +249,9 @@ class Download(Base):
     # scanlation group of the grabbed release, when the source reports one
     release_group: Mapped[str] = mapped_column(String, default="")
     torrent_hash: Mapped[str] = mapped_column(String, default="")
+    # One job per book. chapter_id anchors queue cancellation to a real gap,
+    # never to the provider's volume index. The snapshot bounds what can be filled.
+    direct_volume: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     # Filesystem publication starts after this journal is committed.
     direct_install: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     progress: Mapped[float] = mapped_column(Float, default=0.0)  # 0..1

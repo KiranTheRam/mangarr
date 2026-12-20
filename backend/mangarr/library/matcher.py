@@ -311,7 +311,17 @@ def archive_chapter_numbers(path: Path) -> frozenset[float] | None:
     return _chapter_numbers_cache.get(path, _read_archive_chapter_numbers, None)
 
 
+VOLUME_COVERAGE_PREFIX = b"MangarrVolumeChapters/1 "
+
+
 def _read_archive_chapter_numbers(archive: zipfile.ZipFile) -> frozenset[float] | None:
+    # An imported book can fill just part of a volume. Preserve that boundary
+    # on rescan, even when a later community map puts more chapters in it.
+    if archive.comment.startswith(VOLUME_COVERAGE_PREFIX):
+        try:
+            return frozenset(float(n) for n in archive.comment[len(VOLUME_COVERAGE_PREFIX):].split())
+        except ValueError:
+            return frozenset()
     numbers: set[float] = set()
     for _, name in archive_pages(archive_files(archive.infolist())):
         if not has_chapter_marker(name.stem):

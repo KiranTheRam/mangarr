@@ -45,8 +45,8 @@ design; it is the automation half of your manga stack.
   - **Atsumaru** (API) — broad archive of manga, manhwa, and manhua. Where
     several groups translated a chapter, the best-rated one is used. Recent
     uploads are AVIF images, which Kavita and Komga read natively.
-    Whole-volume entries are skipped by chapter downloads: a release labeled
-    `Volume 21` does not prove that it contains chapter 21. Existing volume
+    Books appear separately from chapters. A release labeled `Volume 21`
+    can fill missing chapters assigned to that volume. Existing volume
     archives can be adopted with **Scan Disk** and mapped through **Files**.
   - **Asura Scans** (API) — Korean/Chinese webtoons and manhwa (not Japanese
     manga). Skips locked early-access (premium) chapters automatically.
@@ -538,6 +538,27 @@ builds must provide the selected encoder.
    first and rank releases by exact file coverage, special-chapter coverage,
    seeders, and size. The selected release goes to qBittorrent under the
    `mangarr` category and is imported when complete.
+
+### Using whole volumes to fill gaps
+
+Mangarr tries individual chapters first. If chapters are still missing,
+a linked Atsumaru book can fill them in one download. The book label and
+provider number must agree. `Vol. 22 Ch. 81` identifies chapter 81, while
+`Volume 22` identifies a book. Page count alone cannot identify either.
+
+Automatic grabs require an explicit VIZ, Wikipedia, manual or locked
+chapter-to-volume mapping. Interactive search shows the missing chapters
+for each book. If coverage is uncertain, confirm the chapter's volume in
+its metadata editor and search again. A book is saved as a volume CBZ,
+leaving existing chapter files in place. Conflicting destinations, changed
+release identities and incomplete page sequences stop the import. A valid
+sequence cannot guarantee that the publisher or uploader put the pictures
+in reading order.
+
+For API clients, a `volume` result from `GET /api/v1/search/releases`
+includes `volume_number` and `covered_chapter_ids`. Send these with
+`series_id`, `source_name` and `external_id` to `POST /api/v1/queue/grab`.
+An empty list means the mapping needs review.
 
 Please be a good citizen: respect source access controls, don't lower the rate
 limits, and use a MangaDex account so their team can see the traffic is

@@ -2,6 +2,7 @@ import httpx
 import pytest
 import respx
 
+from mangarr.sources.base import SourceVolume
 from mangarr.automation import select_group_variants
 from mangarr.sources.atsumaru import CDN_URL, SITE_URL, AtsumaruSource
 
@@ -9,7 +10,7 @@ SEARCH_URL = f"{SITE_URL}/collections/manga/documents/search"
 
 
 @respx.mock
-async def test_whole_volumes_are_not_advertised_as_chapters(caplog):
+async def test_whole_volumes_are_not_advertised_as_chapters():
     respx.get(f"{SITE_URL}/api/manga/page").respond(
         200, json={"mangaPage": {"scanlators": []}},
     )
@@ -19,18 +20,20 @@ async def test_whole_volumes_are_not_advertised_as_chapters(caplog):
           for n in range(1, 22)],
         {"id": "short", "number": 2, "title": "Vol. 2 - Afterword", "pageCount": 190},
         # A chapter labeled with its containing volume is still a chapter.
-        {"id": "c81", "number": 81, "title": "Vol. 22 Ch. 81", "pageCount": 30},
+        {"id": "range", "number": 9, "title": "Vol. 9 Ch. 22-24", "pageCount": 133},
+        {"id": "c81", "number": 22, "title": "Vol. 22 Ch. 81", "pageCount": 30},
         {"id": "c82", "number": 82, "title": "Volume 22: Chapter 82", "pageCount": 30},
         {"id": "c83", "number": 83, "title": "Chapter 83", "pageCount": 30},
     ]})
     source = AtsumaruSource()
     try:
         chapters = await source.list_chapters("uSlgj")
+        releases = await source.list_releases("uSlgj")
     finally:
         await source._client.aclose()
 
     assert [c.number for c in chapters] == [81, 82, 83]
-    assert "skipped 22 whole-volume release(s)" in caplog.text
+    assert [v.number for v in releases if isinstance(v, SourceVolume)] == list(range(1, 22))
 
 
 @respx.mock
@@ -214,3 +217,38 @@ async def test_season_local_and_zero_based_overall_copies_share_one_based_number
     assert len(chapters) == 8
     assert all(chapter.title == "" for chapter in chapters)
     await source._client.aclose()
+
+
+@respx.mock
+async def test_whole_volumes_never_stand_in_for_chapters_even_on_retry():
+    respx.get(f"{SITE_URL}/api/manga/page").respond(json={})
+    respx.get(f"{SITE_URL}/api/manga/info").respond(json={"chapters": [
+        {"id": "v", "number": 21, "title": "Volume 21", "pageCount": 188},
+        {"id": "c", "number": 21, "title": "Vol. 6 Chapter 21", "pageCount": 20},
+        {"id": "s", "number": 1, "title": "Vol. 01 (Digital)", "pageCount": 181},
+        {"id": "extra", "number": 13.1, "title": "Volume 3 Extras", "pageCount": 7},
+    ]})
+    respx.get(f"{SITE_URL}/api/read/chapter").respond(json={"readChapter": {
+        "title": "Volume 21", "pages": [{"number": 0, "image": "154.webp"}],
+    }})
+    async with httpx.AsyncClient() as client:
+        source = AtsumaruSource(client)
+        assert [c.external_id for c in await source.list_chapters("A")] == ["A|extra", "A|c"]
+        with pytest.raises(ValueError, match="whole volume"):
+            await source.get_pages_for_chapter("A|v", 21)
+
+
+@respx.mock
+async def test_reader_order_uses_numeric_indices_and_rejects_broken_sequences():
+    route = respx.get(f"{SITE_URL}/api/read/chapter")
+    async with httpx.AsyncClient() as client:
+        source = AtsumaruSource(client)
+        pages = [{"number": str(i), "image": f"{10-i}.webp"} for i in reversed(range(11))]
+        route.respond(json={"readChapter": {"pages": pages}})
+        assert await source.get_pages("A|x") == [f"{CDN_URL}/{i}.webp" for i in reversed(range(11))]
+        for indices in ([0, 0], [1, 3], [None, 1], [2, 3]):
+            route.respond(json={"readChapter": {"pages": [
+                {"number": i, "image": "1.webp"} for i in indices
+            ]}})
+            with pytest.raises(ValueError, match="Atsumaru page"):
+                await source.get_pages("A|x")
