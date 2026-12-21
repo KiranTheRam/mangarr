@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 
 from .download.torrent import magnet_btih_hex, torrent_info_hash
 from .filename import parse_filename
+from .jobs.report import note_source_error
 from .models import Chapter, Series
 from .sources.base import TorrentIndexer, TorrentRelease
 from .titles import metadata_title_queries
@@ -220,6 +221,7 @@ async def select_best_torrent(
             except Exception as exc:
                 # logged so a blocked indexer is told apart from "no results"
                 log.warning("indexer %s search failed: %s", indexer.name, safe_error_reason(exc))
+                note_source_error(indexer.name)
                 continue
             for release in releases:
                 key = release.magnet

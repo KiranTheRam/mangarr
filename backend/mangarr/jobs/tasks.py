@@ -93,7 +93,7 @@ from ..util import finish_before_cancel, is_transient_error, normalize_title, ru
 if TYPE_CHECKING:
     from ..metadata_issues import ArchiveOwnership
 from ..volumes import distribute_over_disk_volumes, select_labeled_volume_map
-from .report import TaskReport
+from .report import TaskReport, collect_source_errors, note_source_error
 
 log = logging.getLogger(__name__)
 
@@ -171,6 +171,7 @@ def _source_cooling_down(name: str) -> bool:
 
 
 def _note_source_failure(name: str, exc: BaseException) -> None:
+    note_source_error(name)
     if is_transient_error(exc):
         if not _source_cooling_down(name):
             # once per cooldown: the series skipped during it log at debug
@@ -479,9 +480,11 @@ async def update_chapters(
             )
         except SourceCoolingDown as exc:
             log.debug("chapter list skipped on %s for %r: %s", src.name, series.title, exc)
+            note_source_error(src.name)
             continue
         except Exception as exc:
             log.warning("chapter list failed on %s for %r: %s", src.name, series.title, exc)
+            note_source_error(src.name)
             continue
         # This source answered successfully, so its previous availability
         # claims can be replaced by the fresh list.  A transient source error
@@ -521,6 +524,7 @@ async def update_chapters(
             release_data = await mangaupdates.get_release_data(series.mangaupdates_id)
         except Exception as exc:
             log.warning("mangaupdates releases failed for %r: %s", series.title, exc)
+            note_source_error("mangaupdates")
             release_data = None
         if release_data:
             for number, released_at in sorted(release_data.chapters.items()):
@@ -1284,6 +1288,7 @@ async def auto_grab_best_torrent(
         )
     except Exception as exc:
         log.warning("automatic torrent search failed for %r: %s", series.title, safe_error_reason(exc))
+        note_source_error("torrent search")
         return None
     if selection is None:
         if not any(
@@ -1309,6 +1314,7 @@ async def auto_grab_best_torrent(
         )
     except Exception as exc:
         log.warning("automatic torrent grab failed for %r: %s", series.title, safe_error_reason(exc))
+        note_source_error(selection.release.source_name)
         return None
     log.info(
         "automatic torrent selected %r for %r: %d chapter(s), %d seeder(s), %.2f GiB",
@@ -2792,6 +2798,15 @@ async def expire_recycled_chapters() -> None:
 
 async def monitor_all() -> TaskReport:
     """Refresh monitored series and grab missing monitored chapters."""
+    with collect_source_errors() as source_errors:
+        report = await _monitor_pass()
+    if source_errors:
+        report.outcome = "warning"
+        report.detail += f". Errors from {', '.join(sorted(source_errors))}"
+    return report
+
+
+async def _monitor_pass() -> TaskReport:
     checked = not_due = busy = failed = 0
     # series that finished the pass, but with a step that went wrong
     partial: set[int] = set()

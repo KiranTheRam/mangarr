@@ -946,8 +946,14 @@ function TitleEditorModal({
   );
 }
 
+/** Keyed by series, so filters, selections and notices never carry over when a
+ *  link or the command palette goes straight from one series to another. */
 export default function SeriesDetail() {
   const { id } = useParams();
+  return <SeriesPage key={id} id={id} />;
+}
+
+function SeriesPage({ id }: { id?: string }) {
   const seriesId = Number(id);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -1384,7 +1390,6 @@ export default function SeriesDetail() {
           <Icon name="search" /> <span><span>Search </span>releases</span>
         </button>
         <SeriesActions
-          key={seriesId}
           files={[
             { label: "Browse files", icon: "files", run: () => setShowFiles(true),
               hint: "Browse detected files and manually map unmatched files" },
@@ -1661,7 +1666,10 @@ export default function SeriesDetail() {
             const isCollapsed = collapsed[key] ?? false;
             const included = chapters.filter((c) => !c.excluded);
             const downloaded = included.filter((c) => c.downloaded).length;
-            const allMonitored = included.length > 0 && included.every((c) => c.monitored);
+            // like the bulk actions, the bookmark leaves filtered-out chapters alone
+            const toggled = shown.filter((c) => !c.excluded);
+            const allMonitored = toggled.length > 0 && toggled.every((c) => c.monitored);
+            const toggleScope = chapterFilter === "all" ? "this volume" : `the ${toggled.length} chapter(s) shown`;
             // the single archive file backing this volume, if it is one
             const files = new Set(
               included.filter((c) => c.downloaded && c.file_path).map((c) => c.file_path),
@@ -1677,12 +1685,12 @@ export default function SeriesDetail() {
                   <span className="chevron">{isCollapsed ? <Icon name="chevron-right" /> : <Icon name="chevron-down" />}</span>
                   <button
                     className={`monitor-toggle${allMonitored ? " on" : ""}`}
-                    title={included.length === 0 ? "Every chapter in this volume is excluded" : allMonitored ? "Unmonitor this volume" : "Monitor this volume"}
+                    title={included.length === 0 ? "Every chapter in this volume is excluded" : `${allMonitored ? "Unmonitor" : "Monitor"} ${toggleScope}`}
                     disabled={included.length === 0}
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleChapter.mutate({
-                        chapterIds: included.map((c) => c.id),
+                        chapterIds: toggled.map((c) => c.id),
                         monitored: !allMonitored,
                       });
                     }}

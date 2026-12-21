@@ -11,7 +11,7 @@ from mangarr import import_lists
 from mangarr.api import series as series_api, system
 from mangarr.jobs import scheduler, tasks
 from mangarr.jobs.report import TaskReport
-from mangarr.models import Base, ImportList, Series
+from mangarr.models import Base, ImportList, Series, SeriesSourceLink
 
 
 @pytest.fixture
@@ -112,6 +112,39 @@ async def test_disabled_tasks_say_so(sessions):
     assert (await import_lists.sync_all_lists()).outcome == "off"
 
 
+async def test_monitor_names_sources_that_failed(sessions, monkeypatch):
+    """Source errors never stop a pass, but a pass that hit them isn't "done"."""
+    async with sessions() as session:
+        series = Series(title="Test", monitored=True)
+        series.source_links = [SeriesSourceLink(source_name="down", external_id="x")]
+        session.add(series)
+        await session.commit()
+
+    class Source:
+        def __init__(self, name):
+            self.name = name
+
+        async def search_series(self, query):
+            raise RuntimeError("blocked")
+
+        get_chapters = get_chapter_metadata = search_series
+
+    async def no_op(*args, **kwargs):
+        return 0
+
+    async def no_map(*args, **kwargs):
+        return "", {}, {}
+
+    for name in ("refresh_series_metadata", "scan_series_folder", "grab_missing_chapters",
+                 "merge_complete_volumes", "_scan_metadata_issues"):
+        monkeypatch.setattr(tasks, name, no_op)
+    monkeypatch.setattr(tasks, "fetch_volume_map", no_map)
+    monkeypatch.setattr(tasks.registry, "enabled_direct_sources",
+                        lambda values: [Source("down"), Source("unlinked")])
+    report = await tasks.monitor_all()
+    assert report == TaskReport("1 checked. Errors from down, unlinked", "warning")
+
+
 async def test_import_lists_report_failures(sessions, monkeypatch):
     async with sessions() as session:
         session.add_all([ImportList(name=name, kind="anilist", enabled=True) for name in ("Good", "Bad")])
@@ -120,6 +153,8 @@ async def test_import_lists_report_failures(sessions, monkeypatch):
     async def sync(session, lst):
         if lst.name == "Bad":
             raise import_lists.ImportListError("private list")
+        return import_lists.SyncResult(added=2, failed=3)
 
     monkeypatch.setattr(import_lists, "sync_list", sync)
-    assert await import_lists.sync_all_lists() == TaskReport("1 of 2 lists synced", "warning")
+    assert await import_lists.sync_all_lists() == TaskReport(
+        "1 of 2 lists synced, 2 series added, 3 could not be added", "warning")

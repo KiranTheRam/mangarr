@@ -460,7 +460,7 @@ async def load_list(session: AsyncSession, list_id: int) -> ImportList | None:
 
 async def sync_all_lists() -> TaskReport:
     """Scheduled job: sync every enabled list."""
-    failed = 0
+    failed = added = not_added = 0
     async with session_scope() as session:
         list_ids = [
             row[0] for row in (await session.execute(
@@ -472,7 +472,9 @@ async def sync_all_lists() -> TaskReport:
             async with session_scope() as session:
                 lst = await load_list(session, list_id)
                 if lst is not None:
-                    await sync_list(session, lst)
+                    result = await sync_list(session, lst)
+                    added += result.added
+                    not_added += result.failed
         except ImportListError as exc:
             log.warning("import list %d: %s", list_id, exc)
             failed += 1
@@ -482,5 +484,7 @@ async def sync_all_lists() -> TaskReport:
             failed += 1
     if not list_ids:
         return TaskReport("No import lists are enabled", "off")
-    detail = f"{len(list_ids) - failed} of {len(list_ids)} lists synced"
-    return TaskReport(detail, "warning" if failed else "done")
+    detail = f"{len(list_ids) - failed} of {len(list_ids)} lists synced, {added} series added"
+    if not_added:
+        detail += f", {not_added} could not be added"
+    return TaskReport(detail, "warning" if failed or not_added else "done")

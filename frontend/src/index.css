@@ -2712,7 +2712,7 @@ h4.link-text:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px 16px;
-  padding: 12px 24px;
+  padding: 12px 24px calc(12px + var(--safe-bottom));
   background: var(--bg-surface);
   border-top: 1px solid var(--border);
 }
