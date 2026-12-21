@@ -1,10 +1,16 @@
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass
+from datetime import datetime
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from ..db import session_scope
 from .. import settings_service
 from ..import_lists import sync_all_lists
+from ..models import utcnow
+from .report import TaskReport
 from .tasks import expire_recycled_chapters, monitor_all, process_direct_queue, recover_interrupted_downloads, sync_qbittorrent
 
 log = logging.getLogger(__name__)
@@ -13,6 +19,61 @@ scheduler = AsyncIOScheduler()
 
 DEFAULT_MONITOR_MINUTES = 60
 DEFAULT_IMPORT_LIST_HOURS = 6
+
+Task = Callable[[], Awaitable[TaskReport | None]]
+
+
+@dataclass
+class Run:
+    running: bool = False
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    outcome: str = ""
+    detail: str = ""
+
+
+# The latest check of each recurring task, kept in memory only: saving every
+# 8-second torrent sync would keep SQLite writing while the app is idle.
+_runs: dict[str, Run] = {}
+
+
+async def _run(name: str, task: Task) -> None:
+    run = _runs[name] = Run(running=True, started_at=utcnow())
+    try:
+        report = await task() or TaskReport()
+        run.outcome, run.detail = report.outcome, report.detail
+    except asyncio.CancelledError:
+        run.outcome = "interrupted"
+        raise
+    except Exception as exc:
+        run.outcome = "failed"
+        # exception messages can carry credentials or signed URLs
+        run.detail = f"{type(exc).__name__}. Check the server log."
+        raise
+    finally:
+        run.running = False
+        run.finished_at = utcnow()
+
+
+def _add(name: str, task: Task, **interval: int) -> None:
+    _runs[name] = Run()
+    scheduler.add_job(
+        _run, "interval", args=[name, task], name=name,
+        id=name, max_instances=1, coalesce=True, **interval,
+    )
+
+
+def schedule_status() -> list[dict]:
+    """Every recurring task with its interval, last check and next check."""
+    if not scheduler.running:
+        return []
+    return [
+        {"id": name, **asdict(run),
+         "interval_seconds": int(job.trigger.interval.total_seconds()),
+         "next_run_at": job.next_run_time}
+        for name, run in _runs.items()
+        if (job := scheduler.get_job(name)) is not None
+    ]
 
 
 async def start() -> None:
@@ -39,30 +100,13 @@ async def start() -> None:
     await recover_interrupted_downloads()
     await resume_pending_deletions()
 
-    scheduler.add_job(
-        resume_pending_deletions, "interval", minutes=1,
-        id="series_deletions", max_instances=1, coalesce=True,
-    )
-    scheduler.add_job(
-        process_direct_queue, "interval", seconds=10,
-        id="direct_queue", max_instances=1, coalesce=True,
-    )
-    scheduler.add_job(
-        sync_qbittorrent, "interval", seconds=8,
-        id="qbt_sync", max_instances=1, coalesce=True,
-    )
-    scheduler.add_job(
-        monitor_all, "interval", minutes=interval,
-        id="monitor", max_instances=1, coalesce=True,
-    )
-    scheduler.add_job(
-        sync_all_lists, "interval", hours=list_hours,
-        id="import_lists", max_instances=1, coalesce=True,
-    )
-    scheduler.add_job(
-        expire_recycled_chapters, "interval", hours=24,
-        id="volume_recovery", max_instances=1, coalesce=True,
-    )
+    _runs.clear()
+    _add("monitor", monitor_all, minutes=interval)
+    _add("direct_queue", process_direct_queue, seconds=10)
+    _add("qbt_sync", sync_qbittorrent, seconds=8)
+    _add("import_lists", sync_all_lists, hours=list_hours)
+    _add("volume_recovery", expire_recycled_chapters, hours=24)
+    _add("series_deletions", resume_pending_deletions, minutes=1)
     scheduler.start()
     log.info("Scheduler started (monitor every %d min)", interval)
 

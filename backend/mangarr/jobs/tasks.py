@@ -93,6 +93,7 @@ from ..util import finish_before_cancel, is_transient_error, normalize_title, ru
 if TYPE_CHECKING:
     from ..metadata_issues import ArchiveOwnership
 from ..volumes import distribute_over_disk_volumes, select_labeled_volume_map
+from .report import TaskReport
 
 log = logging.getLogger(__name__)
 
@@ -1990,11 +1991,11 @@ async def _update_if_still_synced(session: AsyncSession, dl: Download, **values)
     return True
 
 
-async def sync_qbittorrent() -> None:
+async def sync_qbittorrent() -> TaskReport | None:
     async with session_scope() as session:
         values = await registry.apply_settings(session)
         if values["qbittorrent_enabled"] != "true":
-            return
+            return TaskReport("qBittorrent is disabled in Settings", "off")
         result = await session.execute(
             select(Download).where(
                 Download.kind == DownloadKind.TORRENT,
@@ -2789,8 +2790,11 @@ async def expire_recycled_chapters() -> None:
         await volume_recovery.expire_backups(session, int(days))
 
 
-async def monitor_all() -> None:
+async def monitor_all() -> TaskReport:
     """Refresh monitored series and grab missing monitored chapters."""
+    checked = not_due = busy = failed = 0
+    # series that finished the pass, but with a step that went wrong
+    partial: set[int] = set()
     async with session_scope() as session:
         result = await session.execute(select(Series.id).where(
             Series.monitored.is_(True), Series.deletion_pending.is_(False),
@@ -2802,6 +2806,7 @@ async def monitor_all() -> None:
         lock = await try_acquire_series_lock(series_id)
         if lock is None:
             log.info("monitor: series %d is already refreshing; skipping this pass", series_id)
+            busy += 1
             continue
         try:
             try:
@@ -2818,12 +2823,14 @@ async def monitor_all() -> None:
                     ):
                         # finished and fully on disk: nothing new is expected,
                         # so look again only every few days
+                        not_due += 1
                         continue
                     if _metadata_is_stale(series):
                         try:
                             await refresh_series_metadata(session, series)
                         except Exception as exc:
                             log.warning("metadata refresh failed for series %d: %s", series_id, exc)
+                            partial.add(series_id)
                             await session.rollback()
                     chapter_cache: ChapterListCache = {}
                     await link_sources(session, series, values, respect_backoff=True)
@@ -2835,6 +2842,7 @@ async def monitor_all() -> None:
                             scanned_ids.append(series_id)
                     except Exception as exc:
                         log.warning("library scan failed for series %d: %s", series_id, exc)
+                        partial.add(series_id)
                     await grab_missing_chapters(session, series, values,
                                                 chapter_cache=chapter_cache)
                     if values.get("torrent_monitor_enabled") == "true":
@@ -2846,6 +2854,8 @@ async def monitor_all() -> None:
                         # the rollback expired the series; leave the pass's
                         # bookkeeping to the next one rather than reload it
                         await session.rollback()
+                        checked += 1
+                        partial.add(series_id)
                         continue
                     series.last_monitored_at = datetime.now(timezone.utc)
                     if (
@@ -2860,9 +2870,19 @@ async def monitor_all() -> None:
                         log.info("monitor: %r is finished and complete; unmonitored",
                                  series.title)
                     await session.commit()
+                    checked += 1
             except Exception:
                 # one broken series must not abort the whole monitor pass
                 log.exception("monitor pass failed for series %d", series_id)
+                failed += 1
+                partial.discard(series_id)
         finally:
             lock.release()
     await _scan_metadata_issues(scanned_ids)
+    counts = [f"{checked} checked"] + [
+        f"{count} {label}" for count, label in (
+            (not_due, "not due yet"), (busy, "busy"),
+            (len(partial), "with warnings"), (failed, "failed"),
+        ) if count
+    ]
+    return TaskReport(", ".join(counts), "warning" if partial or failed else "done")

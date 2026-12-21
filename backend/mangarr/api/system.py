@@ -8,7 +8,7 @@ from .. import __version__
 from ..db import get_session
 from ..metadata_issues import manual_archive_lock
 from ..models import Chapter, Download, DownloadStatus, RootFolder, Series
-from ..schemas import RootFolderIn, RootFolderOut, SystemStatus, WantedItemOut
+from ..schemas import RootFolderIn, RootFolderOut, ScheduledTaskOut, SystemStatus, WantedItemOut
 
 router = APIRouter(tags=["system"])
 
@@ -44,6 +44,14 @@ async def system_status(session: AsyncSession = Depends(get_session)):
         downloaded_count=int(downloaded),
         queue_count=queue_count,
     )
+
+
+@router.get("/system/schedule", response_model=list[ScheduledTaskOut])
+async def schedule():
+    """The recurring background tasks; empty while the scheduler is stopped."""
+    from ..jobs.scheduler import schedule_status
+
+    return schedule_status()
 
 
 @router.get("/wanted", response_model=list[WantedItemOut])

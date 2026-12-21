@@ -19,6 +19,7 @@ from sqlalchemy.orm import selectinload
 from . import USER_AGENT
 from .adding import AddOptions, LibraryIndex, SeriesExists, create_series, start_refreshes
 from .db import session_scope
+from .jobs.report import TaskReport
 from .metadata.anilist import provider as anilist
 from .metadata.mangaupdates import API_URL as MU_API_URL
 from .metadata.mangaupdates import provider as mangaupdates
@@ -457,8 +458,9 @@ async def load_list(session: AsyncSession, list_id: int) -> ImportList | None:
     return result.scalar_one_or_none()
 
 
-async def sync_all_lists() -> None:
+async def sync_all_lists() -> TaskReport:
     """Scheduled job: sync every enabled list."""
+    failed = 0
     async with session_scope() as session:
         list_ids = [
             row[0] for row in (await session.execute(
@@ -473,6 +475,12 @@ async def sync_all_lists() -> None:
                     await sync_list(session, lst)
         except ImportListError as exc:
             log.warning("import list %d: %s", list_id, exc)
+            failed += 1
         except Exception:
             # one broken list must not stop the others
             log.exception("import list %d sync failed", list_id)
+            failed += 1
+    if not list_ids:
+        return TaskReport("No import lists are enabled", "off")
+    detail = f"{len(list_ids) - failed} of {len(list_ids)} lists synced"
+    return TaskReport(detail, "warning" if failed else "done")
