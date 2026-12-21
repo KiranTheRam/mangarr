@@ -47,7 +47,7 @@ design; it is the automation half of your manga stack.
     uploads are AVIF images, which Kavita and Komga read natively.
     Books appear separately from chapters. A release labeled `Volume 21`
     can fill missing chapters assigned to that volume. Existing volume
-    archives can be adopted with **Scan Disk** and mapped through **Files**.
+    archives can be adopted with **Scan disk** and mapped through **Browse files**.
   - **Asura Scans** (API) — Korean/Chinese webtoons and manhwa (not Japanese
     manga). Skips locked early-access (premium) chapters automatically.
   - **Toonily** (scraper, opt-in) — English manhwa, including mature content.
@@ -205,11 +205,12 @@ it won't re-download what's on disk.
    finds the matching folder in the root. Either way it scans the folder and
    marks chapters/volumes you already have as owned, so the Wanted list shows
    only what's genuinely missing.
-3. **Per-series tools** (on the series page):
-   - **Scan Disk** — re-scan the folder and adopt any new files.
-   - **Files** — see everything found, with unmatched files you can map to a
+3. **Per-series tools** (the **Files** menu on the series page, or **More** on
+   a phone):
+   - **Scan disk** — re-scan the folder and adopt any new files.
+   - **Browse files** — see everything found, with unmatched files you can map to a
      chapter by hand.
-   - **Rename** — preview and apply mangarr's naming convention
+   - **Rename files** — preview and apply mangarr's naming convention
      (`Series - Vol. 01 Ch. 0021.cbz`). Renaming **preserves the original
      format** (a `.cbr` stays `.cbr`), never overwrites an existing file, and
      never deletes anything.
@@ -220,10 +221,10 @@ it won't re-download what's on disk.
 Matching is filename-based and handles the usual variety: `Series - Ch. 12.cbz`,
 `Series ch. 12`, `Volume 03.cbr`, `Series v03 (2019).cbz`, whole-volume archives
 (which mark every chapter in that volume), and folders of loose images.
-Library Import and Scan Disk also recognize existing PDFs. Use chapter or
+Library Import and Scan disk also recognize existing PDFs. Use chapter or
 volume names such as `Series - Ch. 12.pdf`, `Series Ch. 12-15.pdf`, or
 `Series Vol. 03.pdf`. Mangarr keeps the original PDFs in place and marks
-matched chapters as owned. Use **Files** to map any unmatched PDFs by hand.
+matched chapters as owned. Use **Browse files** to map any unmatched PDFs by hand.
 
 ## Local development
 

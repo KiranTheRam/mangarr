@@ -17,6 +17,12 @@
   --info: #5d9cec;
   --sidebar-width: 210px;
   --toolbar-height: 60px;
+  /* Installed on iOS/iPadOS the app draws under a translucent status bar
+     (apple-mobile-web-app-status-bar-style), so every layout pads by these. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
 }
 
 * {
@@ -98,8 +104,9 @@ input[type="checkbox"] {
 }
 
 .sidebar {
-  width: var(--sidebar-width);
-  min-width: var(--sidebar-width);
+  width: calc(var(--sidebar-width) + var(--safe-left));
+  min-width: calc(var(--sidebar-width) + var(--safe-left));
+  padding: var(--safe-top) 0 var(--safe-bottom) var(--safe-left);
   background: var(--bg-surface);
   border-right: 1px solid var(--border);
   display: flex;
@@ -177,18 +184,14 @@ input[type="checkbox"] {
 }
 
 .toolbar {
-  height: var(--toolbar-height);
-  min-height: var(--toolbar-height);
+  height: calc(var(--toolbar-height) + var(--safe-top));
+  min-height: calc(var(--toolbar-height) + var(--safe-top));
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 24px;
+  padding: var(--safe-top) max(24px, var(--safe-right)) 0 24px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
-}
-
-.toolbar:has(> :not(h1):first-child) {
-  overflow-x: auto;
 }
 
 .toolbar h1 {
@@ -210,23 +213,21 @@ input[type="checkbox"] {
   white-space: nowrap;
 }
 
-.series-toolbar {
-  justify-content: flex-start;
-  overflow-x: auto;
-}
-
-.series-toolbar > :first-child {
-  margin-left: auto;
-}
-
 .toolbar-search {
   width: 260px;
+}
+
+/* the filters take a second row when they don't fit, e.g. on tablets */
+.library-toolbar {
+  height: auto;
+  flex-wrap: wrap;
+  padding-block: calc(11px + var(--safe-top)) 11px;
 }
 
 .content {
   flex: 1;
   overflow-y: auto;
-  padding: 24px;
+  padding: 24px max(24px, var(--safe-right)) calc(24px + var(--safe-bottom)) 24px;
 }
 
 /* ---------- buttons ---------- */
@@ -366,6 +367,193 @@ input[type="checkbox"] {
 
 /* ---------- series detail ---------- */
 
+.series-toolbar {
+  --toolbar-height: 66px;
+  flex: none;
+  gap: 9px;
+  container: series-bar / inline-size;
+  /* keeps the open action menus above the series header */
+  position: relative;
+  z-index: 20;
+}
+
+.series-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+  min-height: 44px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.series-back:hover {
+  color: var(--text);
+}
+
+.series-toolbar > .btn,
+.series-action-menu > .btn {
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-weight: 500;
+  justify-content: center;
+}
+
+@container series-bar (max-width: 715px) {
+  .series-back span {
+    display: none;
+  }
+
+  .series-toolbar > .btn,
+  .series-action-menu > .btn {
+    padding-inline: 10px;
+  }
+}
+
+.series-action-menu {
+  position: relative;
+}
+
+.series-action-menu > .btn[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.series-action-menu > .series-action-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 260px;
+  max-height: calc(100dvh - var(--toolbar-height) - var(--safe-top) - var(--safe-bottom));
+  overflow: auto;
+  padding: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 16px 50px rgba(0, 0, 0, 0.6);
+}
+
+.series-action-list h3 {
+  padding: 10px 12px 4px;
+  color: var(--text-dim);
+  font-size: 11px;
+  letter-spacing: 1.3px;
+  text-transform: uppercase;
+}
+
+.series-action-list button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.series-action-list button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.series-action-list button:enabled:hover {
+  background: var(--bg-hover);
+}
+
+.series-action-list [role="group"] + [role="group"],
+.series-action-list .remove-series {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.series-action-list .remove-series {
+  color: #ff9898;
+}
+
+.series-info {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.series-title-block {
+  margin-bottom: 12px;
+}
+
+.series-monitor.btn {
+  min-height: 36px;
+  margin-top: 10px;
+  padding: 0 10px;
+  border-radius: 7px;
+}
+
+.series-monitor[aria-pressed="true"] {
+  color: color-mix(in srgb, var(--accent-hover) 55%, #fff);
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--bg-surface));
+}
+
+.series-monitor[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--accent) 28%, var(--bg-surface));
+}
+
+.series-genres,
+.series-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.series-genres .tag,
+.series-links .tag {
+  margin: 0;
+}
+
+.series-genres {
+  margin-bottom: 10px;
+}
+
+.series-links {
+  margin-top: 12px;
+}
+
+.series-links .btn.sm {
+  min-height: 32px;
+  background: transparent;
+  border-radius: 6px;
+}
+
+.series-links .btn.sm:hover {
+  background: var(--bg-raised);
+}
+
+.chapter-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.chapter-filters h3 {
+  font-size: 18px;
+}
+
+.chapter-filters span {
+  margin-right: auto;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.chapter-filters select,
+.chapter-filters .btn {
+  min-height: 36px;
+  border-radius: 7px;
+}
+
 .series-header {
   position: relative;
   margin: 0 -24px 20px;
@@ -393,15 +581,17 @@ input[type="checkbox"] {
 }
 
 .series-header img.cover {
-  width: 170px;
-  border-radius: 6px;
+  width: 154px;
+  border-radius: 7px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-  align-self: flex-start;
+  align-self: center;
+  flex-shrink: 0;
 }
 
 .series-header h2 {
-  font-size: 26px;
-  font-weight: 400;
+  font-size: 27px;
+  font-weight: 600;
+  letter-spacing: -0.5px;
   margin-bottom: 6px;
 }
 
@@ -419,9 +609,9 @@ input[type="checkbox"] {
   color: var(--text-dim);
   font-size: 13px;
   display: flex;
-  gap: 14px;
+  align-items: center;
+  gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 12px;
 }
 
 .series-desc {
@@ -440,6 +630,27 @@ input[type="checkbox"] {
   font-size: 12px;
   color: var(--text-dim);
   margin: 0 4px 4px 0;
+}
+
+/* ---------- background tasks (Activity → Jobs) ---------- */
+
+.schedule-intro {
+  margin-bottom: 14px;
+}
+
+.schedule-intro,
+.schedule-note {
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.schedule-note {
+  margin-top: 4px;
+}
+
+.schedule-label {
+  display: none;
 }
 
 /* ---------- tables ---------- */
@@ -567,7 +778,7 @@ table.data-table {
 
 .modal-backdrop {
   margin: 0;
-  padding: 0;
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   border: 0;
   color: inherit;
   width: 100vw;
@@ -588,7 +799,7 @@ table.data-table {
   border: 1px solid var(--border);
   border-radius: 8px;
   width: min(880px, 92vw);
-  max-height: 84vh;
+  max-height: min(84vh, 100%);
   display: flex;
   flex-direction: column;
 }
@@ -1343,12 +1554,14 @@ h4.link-text:hover {
   margin-top: 10px;
 }
 /* ==========================================================================
-   Mobile (≤ 768px) — the desktop layout is untouched above this line.
-   Navigation moves to a bottom tab bar, tables become stacked cards,
-   modals become bottom sheets, and forms stack their labels.
+   Phones: ≤ 700px wide, or a touch screen under 500px tall (a phone in
+   landscape). Navigation moves to a bottom tab bar, tables become stacked
+   cards, modals become bottom sheets, and forms stack their labels.
+   Tablets are at the end of this file; anything wider gets the desktop
+   layout above. SeriesActions.tsx repeats this query.
    ========================================================================== */
 
-@media (max-width: 768px) {
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   :root {
     --bottom-nav-height: 56px;
   }
@@ -1403,8 +1616,8 @@ h4.link-text:hover {
     z-index: 50;
     width: auto;
     min-width: 0;
-    height: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px));
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    height: calc(var(--bottom-nav-height) + var(--safe-bottom));
+    padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
     flex-direction: row;
     border-right: none;
     border-top: 1px solid var(--border);
@@ -1475,7 +1688,7 @@ h4.link-text:hover {
 
   /* keep scrolling content clear of the fixed tab bar */
   .main {
-    padding-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(var(--bottom-nav-height) + var(--safe-bottom));
   }
 
   /* ----- toolbar ----- */
@@ -1485,7 +1698,7 @@ h4.link-text:hover {
     min-height: 52px;
     flex-wrap: wrap;
     gap: 8px;
-    padding: calc(8px + env(safe-area-inset-top, 0px)) 14px 8px;
+    padding: calc(8px + var(--safe-top)) max(14px, var(--safe-right)) 8px max(14px, var(--safe-left));
   }
 
   .toolbar h1 {
@@ -1505,29 +1718,52 @@ h4.link-text:hover {
     min-width: 0;
   }
 
-  /* series actions: one thumb-scrollable row, no wrapping */
+  /* series actions fit one row; everything else is in the More sheet */
   .series-toolbar {
     flex-wrap: nowrap;
-    justify-content: flex-start;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
+    gap: 7px;
+    padding-inline: max(12px, var(--safe-left)) max(12px, var(--safe-right));
   }
 
-  .series-toolbar > :first-child {
-    margin-left: 0;
-  }
-
-  .series-toolbar::-webkit-scrollbar {
+  .series-back span,
+  .search-releases > span > span {
     display: none;
   }
 
-  .series-toolbar .btn {
-    flex: 0 0 auto;
+  .search-releases > span::first-letter {
+    text-transform: uppercase;
+  }
+
+  .series-toolbar > .btn {
+    flex: 1 1 auto;
+  }
+
+  .series-toolbar > .btn,
+  .series-action-menu > .btn {
+    min-height: 44px;
+    padding-inline: 10px;
+    gap: 6px;
+  }
+
+  .series-action-list button {
+    min-height: 46px;
+    font-size: 15px;
+  }
+
+  @container series-bar (max-width: 365px) {
+    .search-releases svg,
+    .series-action-menu > .btn svg {
+      display: none;
+    }
+
+    .series-toolbar > .btn,
+    .series-action-menu > .btn {
+      padding-inline: 7px;
+    }
   }
 
   .content {
-    padding: 14px 14px 24px;
+    padding: 14px max(14px, var(--safe-right)) 24px max(14px, var(--safe-left));
   }
 
   /* ----- poster grid ----- */
@@ -1593,13 +1829,29 @@ h4.link-text:hover {
     align-self: center;
   }
 
+  .series-title-block,
+  .series-genres,
+  .series-links,
+  .series-info > .folders-panel {
+    margin: 0;
+  }
+
   .series-header h2 {
-    font-size: 19px;
+    font-size: 21px;
+    line-height: 1.3;
   }
 
   .series-meta {
-    gap: 8px 12px;
-    margin-bottom: 0;
+    gap: 6px 8px;
+    font-size: 12px;
+  }
+
+  .series-monitor.btn {
+    min-height: 44px;
+  }
+
+  .series-links .btn.sm {
+    min-height: 36px;
   }
 
   /* clamp the synopsis; tapping toggles the full text (see SeriesDetail) */
@@ -1857,6 +2109,34 @@ h4.link-text:hover {
     grid-area: 2 / 2;
   }
 
+  /* background tasks: name / interval · next / last check */
+  .schedule-table tr {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .schedule-table .cell-task,
+  .schedule-table .cell-last {
+    grid-column: 1 / -1;
+  }
+
+  .schedule-table .cell-last {
+    grid-row: 3;
+  }
+
+  .schedule-table .cell-interval,
+  .schedule-table .cell-next {
+    font-size: 12.5px;
+    color: var(--text-dim);
+  }
+
+  .schedule-table .cell-next {
+    justify-self: end;
+  }
+
+  .schedule-label {
+    display: inline;
+  }
+
   /* any other table (rename previews, file lists…) scrolls sideways instead */
   .data-table:not(.card-table) {
     display: block;
@@ -1868,11 +2148,12 @@ h4.link-text:hover {
 
   .modal-backdrop {
     align-items: flex-end;
+    padding-bottom: 0;
   }
 
   .modal {
     width: 100%;
-    max-height: 92dvh;
+    max-height: min(92dvh, 100%);
     border-left: none;
     border-right: none;
     border-bottom: none;
@@ -1899,7 +2180,7 @@ h4.link-text:hover {
   }
 
   .modal-body {
-    padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+    padding: 14px 16px calc(18px + var(--safe-bottom));
   }
 
   @keyframes sheet-up {
@@ -2345,7 +2626,7 @@ h4.link-text:hover {
 }
 .related-add { font-size: 11.5px; color: var(--accent); }
 
-@media (max-width: 768px) {
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   .import-row {
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas:
@@ -2527,7 +2808,7 @@ kbd {
 
 .palette-backdrop {
   align-items: flex-start;
-  padding-top: 12vh;
+  padding-top: calc(12vh + var(--safe-top));
 }
 
 .palette {
@@ -2627,7 +2908,7 @@ kbd {
   color: var(--text-faint);
 }
 
-@media (max-width: 768px) {
+@media (max-width: 700px), (pointer: coarse) and (max-height: 500px) {
   .editor-bar {
     padding: 10px 14px;
   }
@@ -2660,7 +2941,7 @@ kbd {
   }
 
   .palette-backdrop {
-    padding-top: calc(12px + env(safe-area-inset-top, 0px));
+    padding-top: calc(12px + var(--safe-top));
   }
 }
 
@@ -2851,4 +3132,43 @@ select:not([multiple])[size="1"] {
 @media (max-width: 760px) {
   .issue-card.selectable { grid-template-columns: 18px 32px minmax(0, 1fr); }
   .issue-card.selectable .issue-actions { grid-column: 3; }
+}
+
+/* ==========================================================================
+   Tablets
+   ========================================================================== */
+
+/* Portrait tablets (iPad mini through 11"): the desktop layout with an icon
+   rail, so the content keeps its width. */
+@media (min-width: 701px) and (max-width: 1023px) and (min-height: 501px) {
+  :root { --sidebar-width: 68px; }
+  .sidebar-logo { justify-content: center; padding-inline: 0; }
+  .nav-item { position: relative; justify-content: center; gap: 0; padding: 13px 0; }
+  .nav-item .icon { width: auto; }
+  .nav-badge { position: absolute; top: 5px; right: 9px; margin: 0; padding: 0 5px; font-size: 10px; line-height: 15px; }
+  .sidebar-search { justify-content: center; gap: 0; padding: 9px 0; }
+  .sidebar-footer { padding: 10px 2px; text-align: center; font-size: 10px; overflow-wrap: anywhere; }
+
+  .data-table th, .data-table td { padding-inline: 9px; }
+
+  /* labels stay available to assistive tech and as hover titles */
+  .sidebar .logo-text,
+  .sidebar .nav-label,
+  .sidebar kbd {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* Touch tablets of any width: finger-sized controls, and 16px inputs so
+   iPadOS doesn't zoom the page on focus. */
+@media (pointer: coarse) and (min-width: 701px) and (min-height: 501px) {
+  input, select, textarea { font-size: 16px; }
+  .btn { min-height: 36px; }
+  .btn.sm { min-height: 30px; }
+  .series-toolbar > .btn, .series-action-menu > .btn, .series-monitor.btn { min-height: 44px; }
 }
