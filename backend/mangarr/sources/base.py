@@ -189,6 +189,11 @@ class DirectSource(ABC):
 
 class TorrentIndexer(ABC):
     name: str
+    # Set when every word of a query must match and an answer shorter than
+    # this holds every match: a longer version of that query finds nothing new.
+    full_page: int | None = None
+    # Set when release names are always in Latin script.
+    latin_titles: bool = False
 
     @abstractmethod
     async def search(self, query: str) -> list[TorrentRelease]: ...

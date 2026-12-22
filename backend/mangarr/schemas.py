@@ -161,6 +161,7 @@ class FolderPreviewIn(BaseModel):
     root_folder_id: int
     title: str
     alt_titles: list[str] = Field(default_factory=list)
+    year: int | None = None
 
 
 class FolderPreviewOut(BaseModel):
@@ -582,6 +583,14 @@ class CleanupResultOut(BaseModel):
     repointed: int
     skipped: int
     freed_bytes: int
+
+
+class SourceFailureOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    source_name: str
+    reason: str
+    since: datetime
+    last_failed_at: datetime
 
 
 class SourceCandidateOut(BaseModel):

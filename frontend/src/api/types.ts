@@ -352,6 +352,13 @@ export interface CleanupPlan {
   overlaps: CleanupFile[];
 }
 
+export interface SourceFailure {
+  source_name: string;
+  reason: string;
+  since: string;
+  last_failed_at: string;
+}
+
 export interface SourceCandidate {
   source_name: string;
   external_id: string;

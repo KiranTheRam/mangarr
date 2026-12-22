@@ -12,7 +12,7 @@ whole-volume archive, the exact chapter file wins."""
 
 import logging
 import math
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..chapter_metadata import apply_title
@@ -24,11 +24,13 @@ from .matcher import (
     comicinfo_number,
     comicinfo_title,
     find_series_media_files,
+    is_complete_single_volume,
     manual_pdf_mappings,
     match_files,
     pdf_file_identity,
     pdf_header_present,
     split_pdf_title_conflicts,
+    title_only_volume,
 )
 from .naming import series_folder
 
@@ -194,22 +196,6 @@ def _ownership_key(chapter: Chapter) -> tuple[str, int]:
     return ("db", chapter.id) if chapter.id is not None else ("memory", id(chapter))
 
 
-def _title_only_volume(media: list[MediaFile], series: Series) -> list[MediaFile]:
-    if series.total_volumes != 1:
-        return media
-    titles = {normalize_title(series.title)}
-    titles.update(normalize_title(title) for title in series.alt_titles.split("\n") if title)
-    return [
-        replace(item, volume_number=1)
-        if item.chapter_number is None
-        and item.volume_number is None
-        and not item.is_dir
-        and normalize_title(item.path.stem) in titles
-        else item
-        for item in media
-    ]
-
-
 def _add_disk_chapters(
     series: Series, chapters: list[Chapter], media: list[MediaFile]
 ) -> int:
@@ -302,12 +288,13 @@ def scan_series(
         find_series_media_files(existing, chapters, volume_offsets),
         [series.title, *metadata_titles(series)], manual_pdfs=manual_pdfs,
     )
-    media = _title_only_volume(media, series)
+    media = title_only_volume(media, series)
     automatic_media = [item for item in media if not (
         manual_pdfs and item.is_pdf and pdf_file_identity(item.path) in manual_pdfs
     )]
     result.added_chapters = _add_disk_chapters(series, chapters, automatic_media)
-    match = match_files(media, chapters, manual_pdfs=manual_pdfs)
+    match = match_files(media, chapters, manual_pdfs=manual_pdfs,
+                        single_volume=is_complete_single_volume(series))
     scanned_paths = {item.path.resolve() for item in (*media, *pdf_conflicts)}
     conflicting_paths = {item.path.resolve() for item in pdf_conflicts}
 

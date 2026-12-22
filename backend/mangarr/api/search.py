@@ -9,17 +9,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from .. import settings_service
-from ..automation import select_for_series, volume_gaps
+from ..automation import number_one_shot, select_for_series, volume_gaps
 from ..db import get_session
 from ..metadata.anilist import provider as anilist
 from ..metadata.mangaupdates import provider as mangaupdates
 from ..models import Chapter, Series
 from ..schemas import MetadataResult, ReleaseOut
-from ..sources import registry
+from ..sources import health, registry
 from ..sources.base import DirectSource, SourceVolume, is_volume_release, list_releases
 from ..torrent_selection import release_matches_series
 from ..titles import (
     compute_title_variants,
+    is_other_edition,
     matched_alias,
     metadata_title_queries,
     pick_title,
@@ -98,9 +99,12 @@ async def metadata_results(
 
 @router.get("/metadata", response_model=list[MetadataResult])
 async def search_metadata(
-    q: str, provider: str = "mangaupdates", session: AsyncSession = Depends(get_session)
+    q: Annotated[str, Query(max_length=300)],
+    provider: str = "mangaupdates", session: AsyncSession = Depends(get_session),
 ):
-    return await metadata_results(session, provider, q)
+    if not q.strip():
+        raise HTTPException(422, "Enter a title to search for")
+    return await metadata_results(session, provider, q.strip())
 
 
 def _candidate_matches_series(candidate_titles: list[str], wanted: set[str]) -> bool:
@@ -122,10 +126,13 @@ async def _find_direct_source_ids(
             continue
         try:
             candidates = await src.search_series(query)
+            health.record_success(src.name)
         except Exception as exc:
+            health.record_failure(src.name, exc)
             # logged so a blocked source is told apart from "no results"
             log.warning("source %s search failed for %r: %r", src.name, query, exc)
             return matches
+        candidates = [c for c in candidates if not is_other_edition(c.title, queries)]
         for cand in candidates:
             if cand.external_id in seen:
                 continue
@@ -150,6 +157,7 @@ async def search_releases(
     series_id: int | None = None,
     chapter_id: Annotated[list[int], Query()] = [],  # noqa: B006 — FastAPI copies it
     include_torrents: bool = True,
+    include_direct: bool = True,
     q: Annotated[str | None, Query(max_length=2000)] = None,
     session: AsyncSession = Depends(get_session),
 ):
@@ -162,6 +170,7 @@ async def search_releases(
 
     Torrent releases cover the whole series and cannot be tied to a chapter, so
     a caller after specific chapters can drop them with include_torrents=false.
+    Indexers are slow to answer; include_direct=false fetches them separately.
     """
     # chapters keyed by number when the search is scoped; None means series-wide
     selected: dict[float, Chapter] | None = None
@@ -211,10 +220,13 @@ async def search_releases(
         for external_id, _title, _url in source_ids:
             try:
                 catalog = await list_releases(src, external_id)
+                health.record_success(src.name)
             except Exception as exc:
+                health.record_failure(src.name, exc)
                 log.warning("chapter list failed on %s for %r: %r", src.name, external_id, exc)
                 continue
-            source_chapters = [sc for sc in catalog if not isinstance(sc, SourceVolume)]
+            source_chapters = number_one_shot(
+                [sc for sc in catalog if not isinstance(sc, SourceVolume)], series)
             # Books require an established series link. A fuzzy search hit
             # is not enough to claim multiple chapters in one operation.
             if link is not None:
@@ -299,6 +311,8 @@ async def search_releases(
     # grabs still answer a manual search, last
     ordered = registry.series_direct_sources(values, series)
     ordered += [src for src in registry.enabled_direct_sources(values) if src not in ordered]
+    if not include_direct:
+        ordered = []
     direct_parts = await _gather_limited(
         ordered,
         DIRECT_SEARCH_CONCURRENCY,
@@ -311,15 +325,19 @@ async def search_releases(
         async def torrent_releases_for_indexer(indexer) -> list[ReleaseOut]:
             out: list[ReleaseOut] = []
             torrent_seen: set[str] = set()
-            from ..sources.queries import search_queries
+            from ..sources.queries import QueryPlan, search_queries
 
             torrent_queries = [q.strip()] if q and q.strip() else search_queries(
                 series, list(selected.values()) if selected else list(local_chapters.values()), values,
             )
-            for query in torrent_queries:
+            plan = QueryPlan(indexer, torrent_queries)
+            for query in plan:
                 try:
                     torrents = await indexer.search(query)
+                    plan.answered(query, len(torrents))
+                    health.record_success(indexer.name)
                 except Exception as exc:
+                    health.record_failure(indexer.name, exc)
                     log.warning("indexer %s search failed: %s", indexer.name, safe_error_reason(exc))
                     continue
                 for t in torrents[:25]:

@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import type { MetadataResult, RootFolder } from "../api/types";
 import { AddSeriesModal } from "../components/AddSeriesModal";
 import { EmptyState, ErrorNotice, Spinner, Toolbar, statusPill } from "../components/common";
+import { Cover } from "../components/Cover";
 import { sanitizeDescription } from "../sanitize";
 
 /** The ways to add series: one at a time, a whole existing library, or
@@ -112,7 +113,7 @@ export default function AddSeries() {
                   if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setAdding(r); }
                 } : undefined}
               >
-                {r.cover_url && <img src={r.cover_url} alt="" />}
+                <Cover src={r.cover_url} />
                 <div style={{ flex: 1 }}>
                   <h3>
                     {r.title} {r.year ? <span style={{ color: "var(--text-faint)" }}>({r.year})</span> : null}
@@ -123,7 +124,9 @@ export default function AddSeries() {
                   {r.matched_title && r.matched_title !== r.title && r.matched_title !== r.english_title && (
                     <div className="alt-title-line">Matched title: {r.matched_title}</div>
                   )}
-                  <span className={`pill ${statusPill[r.status] ?? "gray"}`}>{r.status}</span>{" "}
+                  {r.status !== "unknown" && (
+                    <><span className={`pill ${statusPill[r.status] ?? "gray"}`}>{r.status}</span>{" "}</>
+                  )}
                   {r.total_chapters && <span className="tag">{r.total_chapters} chapters</span>}
                   {r.genres.slice(0, 4).map((g) => (
                     <span className="tag" key={g}>

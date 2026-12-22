@@ -1,10 +1,11 @@
 import { Icon } from "../components/Icon";
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { HistoryItem, QueueItem, ScheduledTask } from "../api/types";
 import { EmptyState, ErrorNotice, Spinner, statusPill, Toolbar } from "../components/common";
+import { sourceLabel } from "../sources";
 
 /** Removing an active torrent deletes its partial data, so that needs a warning.
  *  Failed torrents and direct downloads lose nothing. */
@@ -121,14 +122,16 @@ function Queue() {
                 />
               </td>
               <td className="cell-qtitle">
-                {item.title || item.series_title}
+                {item.series_id != null
+                  ? <Link to={`/series/${item.series_id}`}>{item.title || item.series_title}</Link>
+                  : item.title || item.series_title}
                 {item.status === "failed" && item.error && (
                   <div style={{ color: "var(--danger)", fontSize: "0.85em", marginTop: 2 }}>
                     {item.error}
                   </div>
                 )}
               </td>
-              <td className="cell-source">{item.source_name}</td>
+              <td className="cell-source">{sourceLabel(item.source_name)}</td>
               <td className="cell-type">
                 <span className={`pill ${item.kind === "torrent" ? "orange" : "blue"}`}>
                   {item.kind}
@@ -205,9 +208,13 @@ function History() {
             <td className="cell-event">
               <span className={`pill ${statusPill[ev.event] ?? "gray"}`}>{ev.event}</span>
             </td>
-            <td className="cell-series">{ev.series_title}</td>
+            <td className="cell-series">
+              {ev.series_id != null && ev.series_title
+                ? <Link to={`/series/${ev.series_id}`}>{ev.series_title}</Link>
+                : ev.series_title}
+            </td>
             <td className="cell-detail" style={{ color: "var(--text-dim)", wordBreak: "break-all" }}>{ev.detail}</td>
-            <td className="cell-source">{ev.source_name}</td>
+            <td className="cell-source">{sourceLabel(ev.source_name)}</td>
             <td className="cell-date" style={{ color: "var(--text-dim)" }}>
               {new Date(ev.created_at).toLocaleString()}
             </td>

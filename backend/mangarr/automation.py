@@ -9,6 +9,7 @@ Everything here is pure decision logic over model objects; the monitor loop
 import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TypeVar
 
@@ -203,6 +204,21 @@ def select_for_series(chapters: Sequence[Release], series: Series) -> list[Relea
     return select_group_variants(
         chapters, split_lines(series.preferred_groups), split_lines(series.blocked_groups)
     )
+
+
+def number_one_shot(chapters: list[SourceChapter], series: Series) -> list[SourceChapter]:
+    """Give a one-shot the number every source agrees on.
+
+    MangaPlus and MangaDex don't number one-shots, which reads as chapter 0,
+    while other sources call the same pages chapter 1. Left alone, "Look Back"
+    has two chapters and stays half missing forever. Only a finished series
+    with nothing beyond chapter 1 qualifies: elsewhere chapter 0 is a prologue.
+    A chapter 0 that already has a file keeps its number."""
+    if (series.status != SeriesStatus.FINISHED or {ch.number for ch in chapters} != {0.0}
+            or any(ch.number not in (0.0, 1.0) or (ch.number == 0 and ch.downloaded)
+                   for ch in series.chapters)):
+        return chapters
+    return [replace(ch, number=1.0) for ch in chapters]
 
 
 def prefer_complete_volumes(series: Series, values: dict[str, str]) -> bool:

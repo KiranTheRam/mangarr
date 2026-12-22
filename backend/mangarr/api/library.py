@@ -10,9 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from .. import settings_service
+from ..adding import folder_taken, free_folder_name
 from ..db import get_session
 from ..library.matcher import (
-    find_series_media_files, manual_pdf_mappings, match_files, pdf_file_identity, split_pdf_title_conflicts,
+    find_series_media_files, is_complete_single_volume, manual_pdf_mappings, match_files,
+    pdf_file_identity, split_pdf_title_conflicts, title_only_volume,
 )
 from ..library.rename import apply_renames, plan_renames
 from ..library.scanner import (
@@ -53,6 +55,7 @@ from ..schemas import (
     SeriesFolderOut,
     SeriesFolderUpdateIn,
     SourceCandidateOut,
+    SourceFailureOut,
     SourceLinkIn,
     SourceLinkOut,
     VolumeCandidateOut,
@@ -62,7 +65,7 @@ from ..schemas import (
     VolumeResyncOut,
     VolumeResyncPreviewOut,
 )
-from ..sources import registry
+from ..sources import health, registry
 from ..titles import metadata_titles
 
 router = APIRouter(tags=["library"])
@@ -247,7 +250,8 @@ async def series_files(series_id: int, session: AsyncSession = Depends(get_sessi
     media, pdf_conflicts = split_pdf_title_conflicts(
         _media_of(series), [series.title, *metadata_titles(series)], manual_pdfs=manual_pdfs,
     )
-    result = match_files(media, chapters, manual_pdfs=manual_pdfs)
+    result = match_files(title_only_volume(media, series), chapters, manual_pdfs=manual_pdfs,
+                         single_volume=is_complete_single_volume(series))
     out: list[SeriesFileOut] = []
     for mf in result.matched:
         out.append(SeriesFileOut(
@@ -469,6 +473,12 @@ async def remove_folder(
 
 # ---------------------------------------------------------- source links
 
+@router.get("/sources/failing", response_model=list[SourceFailureOut])
+async def list_failing_sources():
+    """Sources whose latest request failed, so missing results can be explained."""
+    return health.failing()
+
+
 @router.get("/sources", response_model=list[str])
 async def list_sources():
     """Names of the direct sources that can be linked/searched."""
@@ -639,6 +649,10 @@ async def resync_chapters(series_id: int, session: AsyncSession = Depends(get_se
             await session.delete(ch)
         await session.commit()
 
+        # Sessions keep objects loaded across commits, and reloading does not
+        # replace a loaded list. The deleted rows would pass for existing
+        # chapters below, and the series would end up with none at all.
+        session.expire(series, ["chapters"])
         series = await _load(session, series_id)
         await update_chapters(session, series, values)
         async with manual_archive_lock:
@@ -898,14 +912,14 @@ async def folder_preview(body: FolderPreviewIn, session: AsyncSession = Depends(
     the scanner performs), or the default new folder derived from the title.
     Lets the add dialog show — and let the user correct — the mapping before
     the series is created."""
-    from ..util import sanitize_filename
-
     root = await session.get(RootFolder, body.root_folder_id)
     if root is None:
         raise HTTPException(404, "Root folder not found")
     probe = Series(title=body.title, alt_titles="\n".join(body.alt_titles))
     found = find_existing_folder(Path(root.path), probe)
-    default = sanitize_filename(body.title)
+    if found and await folder_taken(session, root.id, found):
+        found = None  # another series lives there
+    default = await free_folder_name(session, root.id, body.title, body.year)
     name = found or default
     resolved = Path(root.path) / name
     return FolderPreviewOut(

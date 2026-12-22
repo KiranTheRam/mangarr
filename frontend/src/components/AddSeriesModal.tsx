@@ -15,6 +15,7 @@ export type AddTarget = Pick<
   "provider" | "provider_id" | "title" | "english_title" | "alt_titles"
 > & {
   preferred_title?: string;
+  year?: number | null;
 };
 
 export function AddSeriesModal({
@@ -48,6 +49,7 @@ export function AddSeriesModal({
         root_folder_id: rootFolderId,
         title: result.preferred_title || result.title,
         alt_titles: [result.english_title, ...result.alt_titles].filter(Boolean),
+        year: result.year,
       }),
   });
 

@@ -53,7 +53,7 @@ def _item_title(value: str, number: float | None = None) -> str:
     """Readable English title from a list item, including {{Nihongo}}."""
     code = mwparserfromhell.parse(value)
     for tpl in code.filter_templates(recursive=True):
-        if tpl.name.strip().lower() == "nihongo":
+        if _template_name(tpl) == "nihongo":
             positional = [p for p in tpl.params if not p.showkey]
             if positional:
                 text = positional[0].value.strip_code().strip()
@@ -73,7 +73,7 @@ def _chapter_rows(value: str, volume: int) -> list[ChapterMetadata]:
     rows: list[ChapterMetadata] = []
     code = mwparserfromhell.parse(value)
     for tpl in code.filter_templates(recursive=True):
-        if tpl.name.strip().lower() != "numbered list":
+        if _template_name(tpl) != "numbered list":
             continue
         start = 1.0
         if tpl.has("start"):
@@ -117,7 +117,7 @@ def _chapter_numbers(value: str) -> list[float]:
     numbers: list[float] = []
     code = mwparserfromhell.parse(value)
     for tpl in code.filter_templates(recursive=True):
-        if tpl.name.strip().lower() != "numbered list":
+        if _template_name(tpl) != "numbered list":
             continue
         start = 1.0
         if tpl.has("start"):
@@ -163,24 +163,40 @@ def _rows_to_volume_map(rows: list[ChapterMetadata]) -> dict[float, int]:
     return mapping
 
 
+def _template_name(tpl) -> str:
+    """The template's name; editors also leave notes right after it."""
+    return tpl.name.strip_code().strip().lower()
+
+
 def parse_chapter_metadata(wikitext: str) -> list[ChapterMetadata]:
     rows: list[ChapterMetadata] = []
     seen: set[tuple[float | None, int, str]] = set()
+    used: set[float] = set()
     for tpl in mwparserfromhell.parse(wikitext).filter_templates():
-        if tpl.name.strip().lower() != "graphic novel list" or not tpl.has("VolumeNumber"):
+        if _template_name(tpl) != "graphic novel list" or not tpl.has("VolumeNumber"):
             continue
         vol_text = tpl.get("VolumeNumber").value.strip_code().strip()
         if not re.fullmatch(r"\d+", vol_text):
             continue  # "Omnibus 1" and friends — not a plain volume
         volume = int(vol_text)
-        for param in _CHAPTER_PARAMS:
-            if not tpl.has(param):
+        listed = [
+            row for param in _CHAPTER_PARAMS if tpl.has(param)
+            for row in _chapter_rows(str(tpl.get(param).value), volume)
+        ]
+        numbers = {row.number for row in listed if row.number is not None}
+        # 20th Century Boys counts from 1 again in every volume, and a sequel on
+        # the same page does too. Those are positions, not chapter numbers. Only
+        # a boundary chapter may repeat; the first run holds the real numbers.
+        restarted = len(numbers & used) > 1
+        if not restarted:
+            used |= numbers
+        for row in listed:
+            if restarted and row.number is not None:
                 continue
-            for row in _chapter_rows(str(tpl.get(param).value), volume):
-                key = (row.number, volume, row.title)
-                if key not in seen:
-                    seen.add(key)
-                    rows.append(row)
+            key = (row.number, volume, row.title)
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
     return rows
 
 

@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import httpx
 
 from .. import USER_AGENT
+from ..titles import source_title_key
 from ..util import RateLimiter, rl_request
 from .base import MetadataProvider, SeriesMetadata
 
@@ -35,6 +36,19 @@ _STATUS_WORDS = [
 _NUM_RANGE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(?:-\s*(\d+(?:\.\d+)?))?\s*$")
 # markdown links in descriptions → keep just the text
 _MD_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+
+# MangaUpdates tells same-named series apart by appending the author, surname in
+# capitals: "Look Back (FUJIMOTO Tatsuki)". No source or torrent uses that form.
+_AUTHOR_SUFFIX_RE = re.compile(r"^(?P<title>.+\S)\s+\((?P<author>[^()]+)\)$")
+_SURNAME_FIRST_RE = re.compile(r"^[^\W\d_a-z][^\W\d_a-z'’-]+(?: [^\W\d_][\w'’.-]*)+$")
+_NOT_AUTHOR_RE = re.compile(
+    r"\b(?:version|ver|edition|anthology|novel|artbook|series|season|part|remake|comic|manga)\b", re.I
+)
+
+# Fan comics and prose crowd the manga out of the results page, and no source
+# serves them. They are still searched when nothing else matches.
+_SECONDARY_TYPES = ["Doujinshi", "Novel"]
+SEARCH_PAGE_SIZE = 50
 
 RELEASE_PAGES = 10  # 40 releases/page (page size is fixed server-side)
 RELEASE_CACHE_TTL = 6 * 3600.0
@@ -80,6 +94,22 @@ def parse_number_token(token: str | None) -> list[float]:
     return [float(n) for n in range(int(lo), int(hi) + 1)]
 
 
+def split_author_suffix(title: str, authors: list[str] | None = None) -> str:
+    """The title without MangaUpdates' "(SURNAME Given)" disambiguator, or
+    unchanged. A full record lists its authors, which also proves pen names
+    written in mixed case; search records only have the capitalised surname."""
+    match = _AUTHOR_SUFFIX_RE.match(title)
+    if not match:
+        return title
+    author = match["author"].strip()
+    known = {" ".join(name.casefold().split()) for name in authors or []}
+    if " ".join(author.casefold().split()) in known or (
+        _SURNAME_FIRST_RE.match(author) and not _NOT_AUTHOR_RE.search(author)
+    ):
+        return match["title"]
+    return title
+
+
 class MangaUpdatesProvider(MetadataProvider):
     name = "mangaupdates"
 
@@ -103,13 +133,18 @@ class MangaUpdatesProvider(MetadataProvider):
         description = record.get("description") or ""
         description = _MD_LINK_RE.sub(r"\1", description)
         latest = record.get("latest_chapter")
+        listed_title = record.get("title") or "Unknown"
+        title = split_author_suffix(listed_title, [
+            author["name"] for author in (record.get("authors") or [])
+            if isinstance(author, dict) and author.get("name")
+        ])
         return SeriesMetadata(
             provider=self.name,
             provider_id=str(record["series_id"]),
-            title=record.get("title") or "Unknown",
+            title=title,
             alt_titles=[
                 t for a in (record.get("associated") or [])
-                if (t := a.get("title")) and t != record.get("title")
+                if (t := a.get("title")) and t not in (title, listed_title)
             ],
             description=description,
             status=parse_status(record.get("status"), record.get("completed")),
@@ -121,9 +156,14 @@ class MangaUpdatesProvider(MetadataProvider):
         )
 
     async def search(self, query: str, limit: int = 20) -> list[SeriesMetadata]:
-        data = await self._request("POST", "/series/search", json={"search": query})
+        body = {"search": query, "perpage": SEARCH_PAGE_SIZE}
+        data = await self._request(
+            "POST", "/series/search", json={**body, "filter_types": _SECONDARY_TYPES}
+        )
+        if not data.get("results"):
+            data = await self._request("POST", "/series/search", json=body)
         results = []
-        for item in (data.get("results") or [])[:limit]:
+        for item in data.get("results") or []:
             meta = self._to_metadata(item["record"])
             # hit_title is the associated title the query matched — search
             # records don't carry the full associated list, so keep it
@@ -131,7 +171,13 @@ class MangaUpdatesProvider(MetadataProvider):
             if hit and hit != meta.title and hit not in meta.alt_titles:
                 meta.alt_titles.append(hit)
             results.append(meta)
-        return results
+        # MangaUpdates ranks by relevance, which can put "Androids Don't Look
+        # Back" above "Look Back". An exact title belongs on top.
+        wanted = source_title_key(query)
+        results.sort(key=lambda meta: wanted not in {
+            source_title_key(title) for title in (meta.title, *meta.alt_titles)
+        })
+        return results[:limit]
 
     async def get_series(self, provider_id: str) -> SeriesMetadata | None:
         try:

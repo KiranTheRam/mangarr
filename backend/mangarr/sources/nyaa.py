@@ -59,6 +59,8 @@ def parse_rss(xml_text: str) -> list[TorrentRelease]:
 
 class NyaaIndexer(TorrentIndexer):
     name = "nyaa"
+    full_page = 75
+    latin_titles = True  # the English-translated category
 
     def __init__(self, client: httpx.AsyncClient | None = None) -> None:
         self._client = client or httpx.AsyncClient(

@@ -7,10 +7,12 @@ import type {
   KavitaTestResult,
   RootFolder,
   Settings as SettingsType,
+  SourceFailure,
 } from "../api/types";
 import { ImageOptimizationPreview } from "../components/ImageOptimizationPreview";
 import { FolderBrowser } from "../components/FolderBrowser";
 import { ErrorNotice, Spinner, Toggle, Toolbar } from "../components/common";
+import { useFailingSources } from "../components/FailingSources";
 import { SOURCE_LABELS } from "../sources";
 
 function BrowserSecurity({ dirty }: { dirty: boolean }) {
@@ -312,9 +314,11 @@ function orderedSourceNames(form: SettingsType): string[] {
 export function SourcePriority({
   form,
   setForm,
+  failures,
 }: {
   form: SettingsType;
   setForm: (f: SettingsType) => void;
+  failures?: SourceFailure[];
 }) {
   const order = orderedSourceNames(form);
 
@@ -330,6 +334,7 @@ export function SourcePriority({
     <div className="priority-list">
       {order.map((name, i) => {
         const enabled = form[`source_${name}_enabled`] === "true";
+        const failure = failures?.find((f) => f.source_name === name);
         return (
           <div className={`priority-row${enabled ? "" : " disabled"}`} key={name}>
             <span className="priority-rank">{i + 1}</span>
@@ -347,7 +352,14 @@ export function SourcePriority({
               </button>
             </span>
             <span className="priority-name">{SOURCE_LABELS[name] ?? name}</span>
-            <span className="priority-hint">{SOURCE_HINTS[name] ?? ""}</span>
+            <span className="priority-hint">
+              {SOURCE_HINTS[name] ?? ""}
+              {enabled && failure && (
+                <span className="priority-failing">
+                  {" "}Not working since {new Date(failure.since).toLocaleString()}: {failure.reason}.
+                </span>
+              )}
+            </span>
             {CONTENT_SOURCES.has(name) && (
               <span className="priority-toggle priority-proxy-toggle" title="Proxy chapter page/image downloads">
                 <span>Proxy</span>
@@ -780,6 +792,8 @@ export default function Settings() {
     queryFn: () => api.get<SettingsType>("/settings"),
   });
 
+  const { data: failures } = useFailingSources();
+
   const [form, setForm] = useState<SettingsType>({});
   useEffect(() => {
     if (saved) setForm(saved);
@@ -978,7 +992,7 @@ export default function Settings() {
               retry directly.
             </p>
           </div>
-          <SourcePriority form={form} setForm={setForm} />
+          <SourcePriority form={form} setForm={setForm} failures={failures} />
         </div>
 
         <ProxySettings form={form} setForm={setForm} set={set} />

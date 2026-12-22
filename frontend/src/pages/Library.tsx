@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import type { Series } from "../api/types";
+import { Cover } from "../components/Cover";
 import { LibraryEditorBar } from "../components/LibraryEditor";
 import { EmptyState, ErrorNotice, Spinner, Toolbar } from "../components/common";
 import { matchesQuery } from "../seriesSearch";
@@ -79,11 +80,12 @@ function PosterCard({
       })}
     >
       {selecting && <div className="poster-check" aria-hidden="true">{selected ? <Icon name="check" /> : ""}</div>}
-      {series.cover_url ? (
-        <img src={series.cover_url} alt={series.title} loading="lazy" />
-      ) : (
-        <div className="no-cover">{series.title}</div>
-      )}
+      <Cover
+        src={series.cover_url}
+        alt={series.title}
+        lazy
+        fallback={<div className="no-cover">{series.title}</div>}
+      />
       <div className={`poster-ribbon${series.monitored ? "" : " unmonitored"}`} />
       <div className="poster-label">
         {series.title}

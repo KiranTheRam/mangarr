@@ -1,3 +1,4 @@
+import { Cover } from "./Cover";
 import { Icon } from "./Icon";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -30,11 +31,11 @@ function RelatedCard({ item, onAdd }: { item: RelatedTitle; onAdd: (item: Relate
       title={owned ? "Open in library" : "Add to library"}
       onClick={() => (owned ? navigate(`/series/${item.in_library_series_id}`) : onAdd(item))}
     >
-      {item.cover_url ? (
-        <img src={item.cover_url} alt="" loading="lazy" />
-      ) : (
-        <div className="related-no-cover">{item.title}</div>
-      )}
+      <Cover
+        src={item.cover_url}
+        lazy
+        fallback={<div className="related-no-cover">{item.title}</div>}
+      />
       <span className="related-relation">
         {item.relation}
         {format && ` · ${format}`}

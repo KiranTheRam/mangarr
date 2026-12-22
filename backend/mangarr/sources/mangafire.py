@@ -3,7 +3,7 @@
 The public site is a JavaScript application, but its reader uses a compact
 JSON API for title search, chapter lists, and page URLs.  Using that API is
 both less brittle and substantially cheaper than scraping rendered HTML.
-Every API call carries a ``vrf`` token computed by the site's own signing
+Every API call is signed, and its answer decrypted, by the site's own request
 script (see ``_mangafire_vrf``).
 """
 
@@ -15,12 +15,13 @@ import httpx
 
 from .. import USER_AGENT
 from ..util import RateLimiter, rl_request
-from ._mangafire_vrf import MangaFireSigner
+from ._mangafire_vrf import MangaFireSigner, SignedRequest
 from .base import DirectSource, SourceChapter, SourceSeries
 from .routing import route_for, source_client
 
 BASE_URL = "https://mangafire.to"
-API_URL = f"{BASE_URL}/api"
+API_URL = f"{BASE_URL}/api/v2"
+CHAPTERS_PER_PAGE = 200  # the most the API allows
 
 _limiter = RateLimiter(rate=2, per_seconds=1)
 _image_limiter = RateLimiter(rate=5, per_seconds=1)
@@ -34,22 +35,26 @@ _TITLE_NUMBER = re.compile(
 def canonical_chapter_number(api_number: float, title: str) -> float:
     """Repair MangaFire's narrow official-volume positional-number defect.
 
-    Some official imports encode the item position as ``N.01`` while the
-    visible title carries the next integer chapter (and the first entry has
-    appeared as ``0.01`` / ``Class 2``). Do not generally trust title-leading
-    numbers: combined chapters such as API chapter 105 named "Chapter
-    104-105" must keep the API's canonical 105.
+    Some official imports number a volume's entries by position, as hundredths
+    after the last chapter before it: 0.01, 0.02 … for "Class 2", "Class 3" …,
+    or 97.01 for "Class 98". The visible title then carries the real number,
+    which is the position counted from either end of that gap. Do not generally
+    trust title-leading numbers: combined chapters such as API chapter 105
+    named "Chapter 104-105" must keep the API's canonical 105, and 60.5 named
+    "Chapter 60: Bonus" is a real extra.
     """
     match = _TITLE_NUMBER.match(title)
     if not match:
         return api_number
     title_number = float(match.group(1))
-    fraction = api_number - floor(api_number)
-    delta = title_number - api_number
+    if api_number == 0 and title_number == 1:
+        return title_number  # the first entry of a positional volume 1
+    base = floor(api_number)
+    position = round((api_number - base) * 100)
     if (
-        title_number.is_integer()
-        and isclose(fraction, 0.01, abs_tol=1e-6)
-        and 0.5 <= delta <= 2.0
+        position
+        and isclose(api_number - base, position / 100, abs_tol=1e-6)
+        and title_number in (base + position, base + position + 1)
     ):
         return title_number
     return api_number
@@ -94,39 +99,36 @@ class MangaFireSource(DirectSource):
             self._signer_route = key
         signer = self._signer
         async with source_client(self.name, self._headers, self._client) as client:
-            response = await self._signed_get(client, signer, path, params)
+            request, response = await self._signed_get(client, signer, path, params)
             if _token_rejected(response):
                 signer.invalidate()
-                response = await self._signed_get(client, signer, path, params)
+                request, response = await self._signed_get(client, signer, path, params)
             response.raise_for_status()
-            return response.json()
+            return await signer.decode(request, response)
 
     async def _signed_get(
         self, client: httpx.AsyncClient, signer: MangaFireSigner,
         path: str, params: dict | None,
-    ) -> httpx.Response:
-        query = dict(params or {})
-        query["vrf"] = await signer.sign(client, path, params)
-        return await rl_request(
-            client, "GET", f"{API_URL}{path}", limiter=_limiter, params=query
-        )
+    ) -> tuple[SignedRequest, httpx.Response]:
+        request = await signer.sign(client, f"{API_URL}{path}", params)
+        return request, await rl_request(client, "GET", request.url, limiter=_limiter)
 
     def image_headers(self) -> dict:
         return {"Referer": f"{BASE_URL}/"}
 
     async def search_series(self, query: str) -> list[SourceSeries]:
-        data = await self._get("/titles", params={"keyword": query})
+        data = await self._get("/titles", params={"keyword": query, "limit": 10})
         results: list[SourceSeries] = []
-        for item in (data.get("items") or [])[:10]:
-            hid = str(item.get("hid") or "").strip()
+        for item in (data.get("data") or [])[:10]:
+            title_id = str(item.get("id") or "").strip()
             title = str(item.get("title") or "").strip()
-            if not hid or not title:
+            if not title_id or not title:
                 continue
-            raw_url = str(item.get("url") or f"/title/{hid}-{item.get('slug', '')}")
+            raw_url = str(item.get("url") or f"/title/{title_id}-{item.get('slug', '')}")
             results.append(
                 SourceSeries(
                     source_name=self.name,
-                    external_id=hid,
+                    external_id=title_id,
                     title=title,
                     url=urljoin(BASE_URL, raw_url),
                 )
@@ -134,55 +136,58 @@ class MangaFireSource(DirectSource):
         return results
 
     async def list_chapters(self, external_id: str) -> list[SourceChapter]:
-        chapters: dict[float, SourceChapter] = {}
+        items: list[dict] = []
         page = 1
         while True:
             data = await self._get(
                 f"/titles/{external_id}/chapters",
-                params={"language": "en", "page": page},
+                params={"language": "en", "page": page, "limit": CHAPTERS_PER_PAGE},
             )
-            for item in data.get("items") or []:
-                if item.get("language") != "en":
-                    continue
-                try:
-                    number = float(item.get("number"))
-                except (TypeError, ValueError):
-                    continue
-                chapter_id = str(item.get("id") or "").strip()
-                if not chapter_id:
-                    continue
-                raw_title = str(item.get("name") or "").strip()
-                # MangaFire occasionally mixes a complete official volume
-                # into its chapter feed (Vinland Saga exposed "Volume 14" as
-                # chapter 0, yielding a 401-page Ch. 0000 catch-all). Volume
-                # packs belong to torrent/volume import, never direct chapter
-                # monitoring.
-                if _VOLUME_RELEASE.match(raw_title):
-                    continue
-                # Some official-volume imports expose positional API numbers
-                # such as 0.01/97.01 while their names say "Class 2"/"Class
-                # 98".  The explicit display number is the canonical chapter;
-                # accepting the positional value would create hundreds of
-                # fake decimal specials.
-                number = canonical_chapter_number(number, raw_title)
-                if number in chapters:
-                    # The API returns official before unofficial duplicates.
-                    # Deduplicate only after every entry is in canonical
-                    # chapter-number space.
-                    continue
-                title = "" if _UPLOAD_TAG.fullmatch(raw_title) else raw_title
-                chapters[number] = SourceChapter(
-                    source_name=self.name,
-                    external_id=chapter_id,
-                    number=number,
-                    title=title,
-                    language="en",
-                    url=f"{BASE_URL}/title/{external_id}/chapter/{chapter_id}",
-                )
-            meta = data.get("meta") or {}
-            if not meta.get("hasNext"):
+            items.extend(data.get("data") or [])
+            if not (data.get("meta") or {}).get("has_more"):
                 break
             page += 1
+        # A chapter can have several copies. Prefer the official edition, then
+        # the API's own order.
+        items.sort(key=lambda item: item.get("type") != "official")
+        chapters: dict[float, SourceChapter] = {}
+        for item in items:
+            if item.get("language") != "en":
+                continue
+            try:
+                number = float(item.get("number"))
+            except (TypeError, ValueError):
+                continue
+            chapter_id = str(item.get("id") or "").strip()
+            if not chapter_id:
+                continue
+            raw_title = str(item.get("name") or "").strip()
+            # MangaFire occasionally mixes a complete official volume
+            # into its chapter feed (Vinland Saga exposed "Volume 14" as
+            # chapter 0, yielding a 401-page Ch. 0000 catch-all). Volume
+            # packs belong to torrent/volume import, never direct chapter
+            # monitoring.
+            if _VOLUME_RELEASE.match(raw_title):
+                continue
+            # Some official-volume imports expose positional API numbers
+            # such as 0.01/97.01 while their names say "Class 2"/"Class
+            # 98".  The explicit display number is the canonical chapter;
+            # accepting the positional value would create hundreds of
+            # fake decimal specials.
+            number = canonical_chapter_number(number, raw_title)
+            if number in chapters:
+                # Deduplicate only after every entry is in canonical
+                # chapter-number space.
+                continue
+            title = "" if _UPLOAD_TAG.fullmatch(raw_title) else raw_title
+            chapters[number] = SourceChapter(
+                source_name=self.name,
+                external_id=chapter_id,
+                number=number,
+                title=title,
+                language="en",
+                url=f"{BASE_URL}/title/{external_id}/chapter/{chapter_id}",
+            )
         return sorted(chapters.values(), key=lambda chapter: chapter.number)
 
     async def get_pages(self, chapter_external_id: str) -> list[str]:
@@ -190,7 +195,7 @@ class MangaFireSource(DirectSource):
         chapter = data.get("data") or {}
         return [
             str(page["url"])
-            for page in chapter.get("pages") or []
+            for page in (chapter.get("pages") or {}).get("items") or []
             if isinstance(page, dict) and page.get("url")
         ]
 
