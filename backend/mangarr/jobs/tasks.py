@@ -4,7 +4,6 @@ processing, qBittorrent sync, and the monitor loop."""
 import asyncio
 import logging
 import os
-import re
 import shutil
 import time
 from collections import defaultdict
