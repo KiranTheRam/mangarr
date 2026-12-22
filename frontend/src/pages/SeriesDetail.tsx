@@ -35,6 +35,7 @@ import SeriesActions from "../components/SeriesActions";
 import { AutomationModal, monitorModeLabel } from "../components/SeriesAutomation";
 import { RelatedTitles } from "../components/RelatedTitles";
 import { SeriesIssues } from "../components/MetadataIssues";
+import { Cover } from "../components/Cover";
 import { sanitizeDescription } from "../sanitize";
 import { sourceLabel } from "../sources";
 
@@ -1200,7 +1201,7 @@ function SeriesPage({ id }: { id?: string }) {
           className={`series-header${hasTopBanners ? "" : " flush-top"}`}
           style={series.banner_url ? { backgroundImage: `url(${series.banner_url})` } : {}}
         >
-          {series.cover_url && <img className="cover" src={series.cover_url} alt="" />}
+          <Cover className="cover" src={series.cover_url} />
           <div className="series-info">
             <div className="series-title-block">
               <h2>
@@ -1288,7 +1289,7 @@ function SeriesPage({ id }: { id?: string }) {
             <div className="series-links">
               {series.source_links.map((sl) => (
                 <span className="tag" key={sl.id} title={sl.external_title}>
-                  <Icon name="link" /> {sl.source_name}
+                  <Icon name="link" /> {sourceLabel(sl.source_name)}
                 </span>
               ))}
               <button className="btn sm" onClick={() => setShowSources(true)}>

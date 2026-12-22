@@ -1,3 +1,4 @@
+import { Cover } from "./Cover";
 import { useEffect, useId, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -55,11 +56,12 @@ function SeriesRow({ series }: { series: Series }) {
   const english = series.english_title && series.english_title !== series.title ? series.english_title : "";
   return (
     <>
-      {series.cover_url ? (
-        <img className="palette-cover" src={series.cover_url} alt="" loading="lazy" />
-      ) : (
-        <span className="palette-cover" />
-      )}
+      <Cover
+        className="palette-cover"
+        src={series.cover_url}
+        lazy
+        fallback={<span className="palette-cover" />}
+      />
       <span className="palette-text">
         <span className="palette-label">{series.title}</span>
         {english && <span className="palette-sub">{english}</span>}

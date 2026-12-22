@@ -11,6 +11,7 @@ after(() => server.close());
 const { InteractiveSearch } = await server.ssrLoadModule("/src/components/InteractiveSearch.tsx");
 const { SourcePriority } = await server.ssrLoadModule("/src/pages/Settings.tsx");
 const { chapterLabel } = await server.ssrLoadModule("/src/components/common.tsx");
+const { descriptionHtml } = await server.ssrLoadModule("/src/sanitize.ts");
 const { default: Activity } = await server.ssrLoadModule("/src/pages/Activity.tsx");
 
 const release = (fields) => ({
@@ -69,4 +70,10 @@ test("history links to the series and names the source", () => {
     createElement(MemoryRouter, { initialEntries: ["/activity?tab=history"] }, createElement(Activity))));
   assert.match(html, /href="\/series\/9"[^>]*>Blame!</);
   assert.match(html, /WeebCentral/);
+});
+
+test("MangaUpdates markdown becomes formatting, AniList HTML stays as it is", () => {
+  assert.equal(descriptionHtml("From Kodansha:  \nA city.\n\n**Original Manga:** Comic Days\n\n##### Notes: Nominated.\n"),
+    "From Kodansha:<br>A city.<br><br><b>Original Manga:</b> Comic Days<br><br>Notes: Nominated.");
+  assert.equal(descriptionHtml("One.<br>\nTwo * three ** four"), "One.<br>\nTwo * three ** four");
 });

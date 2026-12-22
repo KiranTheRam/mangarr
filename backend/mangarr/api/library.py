@@ -649,6 +649,10 @@ async def resync_chapters(series_id: int, session: AsyncSession = Depends(get_se
             await session.delete(ch)
         await session.commit()
 
+        # Sessions keep objects loaded across commits, and reloading does not
+        # replace a loaded list. The deleted rows would pass for existing
+        # chapters below, and the series would end up with none at all.
+        session.expire(series, ["chapters"])
         series = await _load(session, series_id)
         await update_chapters(session, series, values)
         async with manual_archive_lock:

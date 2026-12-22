@@ -6,21 +6,22 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import respx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from mangarr import adding
 from mangarr.adding import AddOptions, create_series
-from mangarr.api.library import folder_preview
+from mangarr.api.library import folder_preview, resync_chapters
 from mangarr.automation import number_one_shot
 from mangarr.jobs import tasks
 from mangarr.library.naming import DEFAULT_TEMPLATE, DEFAULT_TEMPLATE_NO_VOLUME
 from mangarr.library.scanner import scan_series
 from mangarr.metadata.base import SeriesMetadata
 from mangarr.metadata.mangaupdates import API_URL, MangaUpdatesProvider, split_author_suffix
-from mangarr.models import Base, Chapter, RootFolder, Series, SeriesStatus
+from mangarr.models import Base, Chapter, RootFolder, Series, SeriesStatus, SeriesSourceLink
 from mangarr.schemas import FolderPreviewIn
 from mangarr.sources import registry
-from mangarr.sources.base import SourceChapter, SourceSeries
+from mangarr.sources.base import DirectSource, SourceChapter, SourceSeries
 from mangarr.sources.queries import QueryPlan
 from mangarr.sources.wikipedia import parse_chapter_metadata
 from mangarr.titles import is_other_edition, names_only_series
@@ -138,6 +139,47 @@ async def test_the_add_dialog_previews_and_keeps_that_folder(db, monkeypatch, tm
     shared = await create_series(
         db, AddOptions(root_folder_id=root.id, folder_name="Look Back", folder_pinned=True), mangaupdates_id=3)
     assert shared.folder_name == "Look Back"
+
+
+# ---- resync
+
+async def test_resync_rebuilds_the_chapter_list(db, monkeypatch, tmp_path):
+    folder = tmp_path / "Look Back"
+    folder.mkdir()
+    archive = folder / "Look Back - Ch. 0001.cbz"
+    with zipfile.ZipFile(archive, "w") as book:
+        book.writestr("001.jpg", b"page")
+    series = Series(
+        title="Look Back", folder_name="Look Back", status=SeriesStatus.FINISHED,
+        root_folder=RootFolder(path=str(tmp_path)), extra_folders=[],
+        source_links=[SeriesSourceLink(source_name="mangaplus", external_id="100167", external_title="Look Back")],
+        chapters=[Chapter(number=0), Chapter(number=1, downloaded=True, file_path=str(archive))],
+    )
+    db.add(series)
+    await db.commit()
+
+    class Source(DirectSource):
+        name = "mangaplus"
+
+        async def search_series(self, title):
+            return []
+
+        async def get_pages(self, external_id):
+            return []
+
+        async def list_chapters(self, external_id):
+            return [SourceChapter("mangaplus", "1", number=0.0)]
+
+    async def settings(session):
+        return {}
+
+    monkeypatch.setattr(registry, "apply_settings", settings)
+    monkeypatch.setattr(registry, "enabled_direct_sources", lambda values: [Source()])
+    out = await resync_chapters(series.id, db)
+
+    rows = (await db.scalars(select(Chapter).where(Chapter.series_id == series.id))).all()
+    assert [(row.number, row.downloaded) for row in rows] == [(1.0, True)]
+    assert out.chapters == 1
 
 
 # ---- editions
