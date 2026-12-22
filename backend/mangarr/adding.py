@@ -59,6 +59,13 @@ async def normalize_folder_name(session: AsyncSession, series: Series, folder_na
     return folder_name.strip("/") if not folder_name.startswith("/") else folder_name
 
 
+async def _folder_taken(session: AsyncSession, root_folder_id: int | None, folder_name: str) -> bool:
+    names = await session.scalars(
+        select(Series.folder_name).where(Series.root_folder_id == root_folder_id)
+    )
+    return folder_name.casefold() in {name.casefold() for name in names if name}
+
+
 def title_keys(titles: Iterable[str]) -> set[str]:
     return {n for t in titles if (n := normalize_title(t))}
 
@@ -183,6 +190,13 @@ async def create_series(
     )
     if opts.folder_name.strip():
         series.folder_name = await normalize_folder_name(session, series, opts.folder_name)
+    elif await _folder_taken(session, series.root_folder_id, series.folder_name):
+        # Two series can share a title ("Look Back", 1991 and 2021); sharing a
+        # folder would mix their chapters. Pinned so a scan can't adopt the other's.
+        series.folder_name = sanitize_filename(f"{chosen_title} ({meta.year or provider_id})")
+        if await _folder_taken(session, series.root_folder_id, series.folder_name):
+            series.folder_name = sanitize_filename(f"{chosen_title} ({provider_id})")
+        series.folder_pinned = True
     session.add(series)
     for extra in opts.extra_folders:
         path = await normalize_folder_name(session, series, extra)

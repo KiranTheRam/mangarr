@@ -12,7 +12,8 @@ from sqlalchemy.orm import selectinload
 from .. import settings_service
 from ..db import get_session
 from ..library.matcher import (
-    find_series_media_files, manual_pdf_mappings, match_files, pdf_file_identity, split_pdf_title_conflicts,
+    find_series_media_files, is_complete_single_volume, manual_pdf_mappings, match_files,
+    pdf_file_identity, split_pdf_title_conflicts, title_only_volume,
 )
 from ..library.rename import apply_renames, plan_renames
 from ..library.scanner import (
@@ -53,6 +54,7 @@ from ..schemas import (
     SeriesFolderOut,
     SeriesFolderUpdateIn,
     SourceCandidateOut,
+    SourceFailureOut,
     SourceLinkIn,
     SourceLinkOut,
     VolumeCandidateOut,
@@ -62,7 +64,7 @@ from ..schemas import (
     VolumeResyncOut,
     VolumeResyncPreviewOut,
 )
-from ..sources import registry
+from ..sources import health, registry
 from ..titles import metadata_titles
 
 router = APIRouter(tags=["library"])
@@ -247,7 +249,8 @@ async def series_files(series_id: int, session: AsyncSession = Depends(get_sessi
     media, pdf_conflicts = split_pdf_title_conflicts(
         _media_of(series), [series.title, *metadata_titles(series)], manual_pdfs=manual_pdfs,
     )
-    result = match_files(media, chapters, manual_pdfs=manual_pdfs)
+    result = match_files(title_only_volume(media, series), chapters, manual_pdfs=manual_pdfs,
+                         single_volume=is_complete_single_volume(series))
     out: list[SeriesFileOut] = []
     for mf in result.matched:
         out.append(SeriesFileOut(
@@ -468,6 +471,12 @@ async def remove_folder(
 
 
 # ---------------------------------------------------------- source links
+
+@router.get("/sources/failing", response_model=list[SourceFailureOut])
+async def list_failing_sources():
+    """Sources whose latest request failed, so missing results can be explained."""
+    return health.failing()
+
 
 @router.get("/sources", response_model=list[str])
 async def list_sources():

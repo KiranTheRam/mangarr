@@ -584,6 +584,14 @@ class CleanupResultOut(BaseModel):
     freed_bytes: int
 
 
+class SourceFailureOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    source_name: str
+    reason: str
+    since: datetime
+    last_failed_at: datetime
+
+
 class SourceCandidateOut(BaseModel):
     source_name: str
     external_id: str

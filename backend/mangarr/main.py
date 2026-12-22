@@ -3,6 +3,7 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,6 +28,7 @@ from .config import config
 from .db import init_db
 from .jobs import scheduler
 from .security import access_boundary
+from .util import safe_error_reason
 
 logging.basicConfig(
     level=config.log_level,
@@ -36,6 +38,10 @@ logging.basicConfig(
 # credentials (notably Kavita's required apiKey query parameter).
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
+# Several jobs run every few seconds; "running"/"executed" lines for each would
+# bury everything else. Failures are logged at ERROR and still show.
+if config.log_level.upper() != "DEBUG":
+    logging.getLogger("apscheduler.executors").setLevel(logging.WARNING)
 log = logging.getLogger("mangarr")
 
 
@@ -58,6 +64,21 @@ app = FastAPI(title="Mangarr", version=__version__, lifespan=lifespan)
 app.middleware("http")(access_boundary)
 
 api = FastAPI(title="Mangarr API", version=__version__, dependencies=[Depends(require_api_access)])
+
+
+@api.exception_handler(httpx.HTTPError)
+async def upstream_error(request: Request, exc: httpx.HTTPError) -> JSONResponse:
+    """A metadata site or other service we asked for this request failed. That is
+    not a bug here, so say so instead of a bare 500 (never the URL: it can carry
+    credentials)."""
+    log.warning("upstream request failed for %s %s: %s",
+                request.method, request.scope["path"], safe_error_reason(exc))
+    return JSONResponse(
+        {"detail": f"A service Mangarr depends on did not answer ({safe_error_reason(exc)}). Try again shortly."},
+        status_code=502,
+    )
+
+
 api.include_router(series.router)
 api.include_router(library_import.router)
 api.include_router(library.router)

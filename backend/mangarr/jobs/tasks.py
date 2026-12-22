@@ -54,8 +54,8 @@ from ..library import volume_recovery
 from ..library.archive_members import ArchiveVersion, archive_version
 from ..library.importer import import_torrent_payload
 from ..library.matcher import (
-    find_media_files, find_series_media_files, manual_pdf_mappings, match_files, pdf_file_identity,
-    split_pdf_title_conflicts,
+    find_media_files, find_series_media_files, is_complete_single_volume, manual_pdf_mappings,
+    match_files, pdf_file_identity, split_pdf_title_conflicts,
 )
 from ..library.naming import chapter_path, series_folder, volume_filename
 from ..library.publish import publish_new_file
@@ -75,11 +75,12 @@ from ..models import (
     SeriesSourceLink,
     SeriesStatus,
 )
-from ..sources import registry
+from ..sources import health, registry
 from ..sources.base import DirectSource, SourceChapter, SourceVolume, is_volume_release, list_releases
 from ..titles import (
     alternate_titles,
     compute_title_variants,
+    is_other_edition,
     metadata_title_queries,
     metadata_titles,
     pick_title,
@@ -172,6 +173,7 @@ def _source_cooling_down(name: str) -> bool:
 
 def _note_source_failure(name: str, exc: BaseException) -> None:
     note_source_error(name)
+    health.record_failure(name, exc)
     if is_transient_error(exc):
         if not _source_cooling_down(name):
             # once per cooldown: the series skipped during it log at debug
@@ -223,6 +225,7 @@ async def _list_releases_cached(
         except Exception as exc:
             _note_source_failure(src.name, exc)
             raise
+        health.record_success(src.name)
         if cache is not None:
             cache[key] = chapters
     return (
@@ -353,6 +356,7 @@ async def link_sources(
     SOURCE_COOLDOWN_SECONDS)."""
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
+    known_titles = metadata_titles(series)
     wanted = {key for title in titles if (key := source_title_key(title))}
     for src in registry.enabled_direct_sources(values):
         if src.name in linked:
@@ -377,6 +381,8 @@ async def link_sources(
                 failure = exc
                 break
             searched = True
+            health.record_success(src.name)
+            candidates = [c for c in candidates if not is_other_edition(c.title, known_titles)]
             for cand in candidates:
                 cand_titles = {key for t in [cand.title, *cand.alt_titles] if (key := source_title_key(t))}
                 if wanted & cand_titles:
@@ -1082,9 +1088,7 @@ async def enqueue_direct(
         release_group=group,
     )
     session.add(dl)
-    detail = url or external_id
-    if upgrade:
-        detail = f"upgrade from {chapter.file_source}: {detail}"
+    detail = f"upgrade from {chapter.file_source}: {title}" if upgrade else title
     session.add(HistoryEvent(
         series_id=series.id, chapter_id=chapter.id, event="grabbed",
         source_name=source_name, detail=detail,
@@ -2083,7 +2087,8 @@ def _place_torrent_files(content_path, series, chapters, *args, **kwargs):
     shared = [dest for dest, chapter, volume in placed if chapter is None
               and (volume is not None or parse_filename(dest.stem).is_range)]
     matches = match_files(
-        [media for dest in shared for media in find_media_files(dest, include_pdfs=False)], chapters
+        [media for dest in shared for media in find_media_files(dest, include_pdfs=False)], chapters,
+        single_volume=is_complete_single_volume(series),
     )
     coverage = {str(m.media.path): [c.id for c in m.covered_chapters] for m in matches.matched}
     return placed, coverage, versions
@@ -2183,7 +2188,11 @@ async def _import_torrent(
                 placed, coverage, versions = await run_file_work(
                     _place_torrent_files,
                     content_path,
-                    SimpleNamespace(title=series.title, folder_name=series.folder_name),
+                    SimpleNamespace(
+                        title=series.title, folder_name=series.folder_name,
+                        alt_titles=series.alt_titles, status=series.status,
+                        total_volumes=series.total_volumes,
+                    ),
                     [
                         SimpleNamespace(id=chapter.id, number=chapter.number,
                                         volume=chapter.volume, title=chapter.title,

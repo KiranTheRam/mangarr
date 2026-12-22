@@ -22,7 +22,9 @@ from .matcher import (
     MediaFile,
     archive_page_signature,
     find_media_files,
+    is_complete_single_volume,
     match_files,
+    title_only_volume,
 )
 from .naming import chapter_filename, series_folder, volume_filename
 from .publish import publish_new_file
@@ -286,7 +288,12 @@ def import_torrent_payload(
     # external payload can become an editable library file during an import.
     revisions = {item.path: _archive_revision(item.path) for item in media if not item.is_dir}
     _preflight_numbering(media)
-    result = match_files(media, chapters)
+    # A torrent of a one-volume book rarely numbers it. Two such archives (say,
+    # a repack beside the original) can't both be the volume; leave those be.
+    named = title_only_volume(media, series)
+    if sum(new is not old for new, old in zip(named, media)) == 1:
+        media = named
+    result = match_files(media, chapters, single_volume=is_complete_single_volume(series))
     _preflight_duplicates(result, chapters)
 
     def destination(media: MediaFile, chapter: Chapter | None, volume: int | None) -> Path:

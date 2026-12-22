@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 
+from .filename import BRACKET_GROUPS
 from .util import normalize_title, sanitize_filename
 
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
@@ -187,6 +189,38 @@ def english_title(primary: str, alt_titles: list[str], query: str | None = None)
     if scored and scored[0][1] >= 12 and len(normalize_title(scored[0][0]).split()) <= 2:
         return scored[0][0]
     return ""
+
+
+# Editions and spin-offs that sources list under the original's own aliases.
+# They have other chapters (or none), so sharing an alias does not make them it.
+_EDITION_RE = re.compile(
+    r"\b(?:doujinshi|anthology|fan ?colou?red|official colou?red|full colou?red|digital colou?red|"
+    r"book ver(?:sion)?|guide ?book|fan ?book|art ?book|novel|pre serialization)\b"
+)
+
+
+def is_other_edition(candidate: str, titles: Iterable[str]) -> bool:
+    """Whether a source entry's own title marks it as an edition or spin-off
+    that the series' known titles don't mention, e.g. "Tower of God (Book
+    Version)" or "Girls' Last Tour Official Anthology Comic"."""
+    marks = set(_EDITION_RE.findall(normalize_title(candidate)))
+    if not marks:
+        return False
+    known = {mark for title in titles for mark in _EDITION_RE.findall(normalize_title(title))}
+    return not marks <= known
+
+
+def names_only_series(text: str, series) -> bool:
+    """Whether a file or release name is just the series' title, give or take
+    bracketed tags: "Nijigahara Holograph (2014) (Digital)". Imports used to
+    prefix such names with the title, so "Title - Title (2014)" counts too."""
+    name = normalize_title(BRACKET_GROUPS.sub(" ", text))
+    prefix = normalize_title(series.title)
+    names = {normalize_title(text), name}
+    if prefix and name.startswith(f"{prefix} "):
+        names.add(name[len(prefix):].strip())
+    known = {normalize_title(title) for title in (series.title, *split_alt_titles(series.alt_titles))}
+    return bool((names & known) - {""})
 
 
 def plausible_title_match(candidate: str, query: str) -> bool:

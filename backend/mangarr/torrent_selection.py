@@ -11,9 +11,10 @@ from pathlib import PurePosixPath
 from .download.torrent import magnet_btih_hex, torrent_info_hash
 from .filename import parse_filename
 from .jobs.report import note_source_error
-from .models import Chapter, Series
+from .models import Chapter, Series, SeriesStatus
+from .sources import health
 from .sources.base import TorrentIndexer, TorrentRelease
-from .titles import metadata_title_queries
+from .titles import metadata_title_queries, names_only_series
 from .util import (
     is_special_chapter,
     normalize_title,
@@ -161,6 +162,13 @@ def torrent_coverage(
                 ),
             )
         )
+    if not covered and series is not None and series.total_volumes == 1:
+        # The only volume of a series is usually released under its bare title.
+        books = [raw for raw in paths if PurePosixPath(raw).suffix.lower() in _ARCHIVE_EXTS]
+        if len(books) == 1 and names_only_series(PurePosixPath(books[0]).stem, series):
+            finished = series.status == SeriesStatus.FINISHED
+            covered.update(c.number for c in chapters
+                           if c.volume == 1 or (c.volume is None and finished))
     # A broad title such as "c001-c100" may omit decimal extras in the actual
     # file list. Once parseable files are available, treat them as authoritative.
     return covered or coverage_from_text(release_title, chapters)
@@ -208,20 +216,24 @@ async def select_best_torrent(
     wanted = {c.number for c in chapters if not c.downloaded}
     if not wanted or not indexers:
         return None
-    from .sources.queries import search_queries
+    from .sources.queries import QueryPlan, search_queries
 
     queries = search_queries(series, [c for c in chapters if c.number in wanted], values or {})
     blocked_hashes = {info_hash.lower() for info_hash in (blocked_hashes or set())}
     candidates: list[tuple[TorrentIndexer, TorrentRelease]] = []
     seen: set[str] = set()
     for indexer in indexers:
-        for query in queries:
+        plan = QueryPlan(indexer, queries)
+        for query in plan:
             try:
                 releases = await indexer.search(query)
+                plan.answered(query, len(releases))
+                health.record_success(indexer.name)
             except Exception as exc:
                 # logged so a blocked indexer is told apart from "no results"
                 log.warning("indexer %s search failed: %s", indexer.name, safe_error_reason(exc))
                 note_source_error(indexer.name)
+                health.record_failure(indexer.name, exc)
                 continue
             for release in releases:
                 key = release.magnet

@@ -181,7 +181,27 @@ def parse_chapter_metadata(wikitext: str) -> list[ChapterMetadata]:
                 if key not in seen:
                     seen.add(key)
                     rows.append(row)
-    return rows
+    return _without_restarted_numbers(rows)
+
+
+def _without_restarted_numbers(rows: list[ChapterMetadata]) -> list[ChapterMetadata]:
+    """Drop volumes whose list counts from 1 again, as in 20th Century Boys.
+
+    Those numbers are positions within the volume, not chapter numbers. Volumes
+    may share a boundary chapter; one that repeats more than that has restarted.
+    The first run stays: until something repeats, its numbers are the real ones."""
+    by_volume: dict[int, set[float]] = {}
+    for row in rows:
+        if row.number is not None and row.volume is not None:
+            by_volume.setdefault(row.volume, set()).add(row.number)
+    used: set[float] = set()
+    restarted: set[int] = set()
+    for volume, numbers in by_volume.items():  # page order
+        if len(numbers & used) > 1:
+            restarted.add(volume)
+        else:
+            used |= numbers
+    return [row for row in rows if row.number is None or row.volume not in restarted]
 
 
 def _article_url(title: str) -> str:

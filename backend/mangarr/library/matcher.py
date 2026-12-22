@@ -20,7 +20,8 @@ from typing import Any, TypeVar
 from xml.etree import ElementTree
 
 from ..filename import BRACKET_GROUPS, FilenameCoverage, parse_filename
-from ..models import Chapter
+from ..models import Chapter, SeriesStatus
+from ..titles import names_only_series
 from ..util import has_chapter_marker, parse_chapter_number
 from .archive_members import (
     IMAGE_EXTS, MAX_COMICINFO_BYTES, ArchiveVersion, archive_files, archive_pages, archive_version,
@@ -465,16 +466,43 @@ def find_series_media_files(
     return list(found.values())
 
 
+def is_complete_single_volume(series) -> bool:
+    """A finished one-volume series: every chapter it has is in volume 1,
+    including those no source assigned to a volume."""
+    return (getattr(series, "total_volumes", None) == 1
+            and getattr(series, "status", None) == SeriesStatus.FINISHED)
+
+
+def title_only_volume(media: list[MediaFile], series) -> list[MediaFile]:
+    """Read an unnumbered archive named after a one-volume series as that volume."""
+    if getattr(series, "total_volumes", None) != 1:
+        return media
+    return [
+        replace(item, volume_number=1)
+        if item.chapter_number is None
+        and item.volume_number is None
+        and not item.is_dir
+        and not (item.coverage and (item.coverage.ambiguous or item.coverage.is_range))
+        and names_only_series(item.path.stem, series)
+        else item
+        for item in media
+    ]
+
+
 def match_files(
     media: list[MediaFile], chapters: list[Chapter], *,
     manual_pdfs: dict[tuple[int, int], list[Chapter]] | None = None,
+    single_volume: bool = False,
 ) -> MatchResult:
-    """Match single chapters and full chapter/volume spans to tracked rows."""
+    """Match single chapters and full chapter/volume spans to tracked rows.
+    `single_volume` puts chapters without a volume in volume 1 (see
+    is_complete_single_volume)."""
     by_number = {c.number: c for c in chapters}
     chapters_in_volume: dict[int, list[Chapter]] = {}
     for c in chapters:
-        if c.volume is not None:
-            chapters_in_volume.setdefault(c.volume, []).append(c)
+        volume = 1 if c.volume is None and single_volume else c.volume
+        if volume is not None:
+            chapters_in_volume.setdefault(volume, []).append(c)
 
     matched: list[MatchedFile] = []
     unmatched: list[MediaFile] = []
