@@ -29,6 +29,16 @@ def clean_routes():
     routing._routes.reset(token)
 
 
+MANGAFIRE_MAIN = (
+    'import{s,o}from"./token.js";'
+    "http.interceptors.request.use(e=>s(e,e=>http.getUri(e))),http.interceptors.response.use(e=>o(e));"
+)
+MANGAFIRE_TOKEN = (
+    "var s=async(c,uri)=>({...c,url:uri(c)+(uri(c).includes('?')?'&':'?')+'vrf=test-token'}),"
+    "o=r=>r;export{s,o};"
+)
+
+
 @asynccontextmanager
 async def http_server():
     calls = []
@@ -40,15 +50,15 @@ async def http_server():
         if path == "/":
             body = b'<script src="/main.js"></script>'
         elif path == "/main.js":
-            body = b'import{t}from"./token.js";'
+            body = MANGAFIRE_MAIN.encode()
         elif path == "/token.js":
-            body = b'globalThis.getProtectionToken = function(){return "test-token";};'
-        elif path == "/api/titles":
-            body = json.dumps({"items": [{"hid": "series1", "title": "One Piece"}]}).encode()
-        elif path == "/api/titles/series1/chapters":
-            body = json.dumps({"items": [{"id": 1, "number": 1, "language": "en"}]}).encode()
-        elif path == "/api/chapters/1":
-            body = b'{"data":{"pages":[{"url":"http://images.invalid/page.jpg"}]}}'
+            body = MANGAFIRE_TOKEN.encode()
+        elif path == "/api/v2/titles":
+            body = json.dumps({"data": [{"id": "series1", "title": "One Piece"}]}).encode()
+        elif path == "/api/v2/titles/series1/chapters":
+            body = json.dumps({"data": [{"id": 1, "number": 1, "language": "en"}]}).encode()
+        elif path == "/api/v2/chapters/1":
+            body = b'{"data":{"pages":{"items":[{"url":"http://images.invalid/page.jpg"}]}}}'
         elif path == "/search/data":
             body = b'<a href="/series/SERIES1"><img alt="One Piece cover"></a>'
         elif path == "/series/SERIES1/full-chapter-list":
@@ -86,7 +96,7 @@ async def test_weebcentral_browser_compatible_headers():
 async def test_all_requests_including_signer_manifests_and_images_use_one_proxy(name, monkeypatch, tmp_path):
     # Origins deliberately do not resolve. Only the local proxy can answer.
     monkeypatch.setattr(mangafire, "BASE_URL", "http://mangafire.invalid")
-    monkeypatch.setattr(mangafire, "API_URL", "http://mangafire.invalid/api")
+    monkeypatch.setattr(mangafire, "API_URL", "http://mangafire.invalid/api/v2")
     monkeypatch.setattr(weebcentral, "BASE_URL", "http://weebcentral.invalid")
     source = mangafire.MangaFireSource() if name == "mangafire" else weebcentral.WeebCentralSource()
     async with http_server() as (proxy, calls):
@@ -131,7 +141,7 @@ async def test_missing_or_unreachable_proxy_never_falls_back(name, proxy, monkey
     async with http_server() as (origin, calls):
         monkeypatch.setattr(weebcentral, "BASE_URL", origin)
         monkeypatch.setattr(mangafire, "BASE_URL", origin)
-        monkeypatch.setattr(mangafire, "API_URL", origin + "/api")
+        monkeypatch.setattr(mangafire, "API_URL", origin + "/api/v2")
         routing.set_routes({name: routing.SourceRoute(True, proxy, True, proxy)})
         # Even an injected direct client must not bypass routing.
         async with httpx.AsyncClient() as injected:
@@ -146,7 +156,7 @@ async def test_missing_or_unreachable_proxy_never_falls_back(name, proxy, monkey
 
 async def test_route_change_refreshes_signer_without_stale_connections(monkeypatch):
     monkeypatch.setattr(mangafire, "BASE_URL", "http://mangafire.invalid")
-    monkeypatch.setattr(mangafire, "API_URL", "http://mangafire.invalid/api")
+    monkeypatch.setattr(mangafire, "API_URL", "http://mangafire.invalid/api/v2")
     source = mangafire.MangaFireSource()
     async with http_server() as (first, first_calls), http_server() as (second, second_calls):
         for proxy in (first, second, first):
@@ -159,7 +169,7 @@ async def test_route_change_refreshes_signer_without_stale_connections(monkeypat
 @pytest.mark.parametrize("name", routing.SOURCE_PROXY_NAMES)
 async def test_concurrent_settings_and_downloads_keep_their_own_routes(name, monkeypatch, tmp_path):
     monkeypatch.setattr(mangafire, "BASE_URL", "http://mangafire.invalid")
-    monkeypatch.setattr(mangafire, "API_URL", "http://mangafire.invalid/api")
+    monkeypatch.setattr(mangafire, "API_URL", "http://mangafire.invalid/api/v2")
     monkeypatch.setattr(weebcentral, "BASE_URL", "http://weebcentral.invalid")
     source = mangafire.MangaFireSource() if name == "mangafire" else weebcentral.WeebCentralSource()
     manifest_started, settings_changed = asyncio.Event(), asyncio.Event()
@@ -260,12 +270,15 @@ async def test_signer_frontend_errors_preserve_status_and_retry_classification(s
 
 @respx.mock
 async def test_concurrent_signing_uses_one_loaded_module():
-    respx.get(f"{mangafire.BASE_URL}/").respond(200, text='<script src="/token.js"></script>')
-    module = respx.get(f"{mangafire.BASE_URL}/token.js").respond(200, text='globalThis.getProtectionToken = function(path){return path;};')
+    respx.get(f"{mangafire.BASE_URL}/").respond(200, text='<script src="/main.js"></script>')
+    respx.get(f"{mangafire.BASE_URL}/main.js").respond(200, text=MANGAFIRE_MAIN)
+    module = respx.get(f"{mangafire.BASE_URL}/token.js").respond(200, text=MANGAFIRE_TOKEN)
     signer = mangafire.MangaFireSigner(mangafire.BASE_URL)
     async with httpx.AsyncClient() as client:
-        tokens = await asyncio.gather(*(signer.sign(client, f"/chapters/{n}") for n in range(5)))
-    assert tokens == [f"/chapters/{n}" for n in range(5)]
+        signed = await asyncio.gather(*(
+            signer.sign(client, f"{mangafire.API_URL}/chapters/{n}") for n in range(5)))
+    assert [request.url for request in signed] == [
+        f"{mangafire.API_URL}/chapters/{n}?vrf=test-token" for n in range(5)]
     assert module.call_count == 1
 
 
