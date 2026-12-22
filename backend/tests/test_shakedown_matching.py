@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from mangarr import adding
 from mangarr.adding import AddOptions, create_series
+from mangarr.api.library import folder_preview
 from mangarr.automation import number_one_shot
 from mangarr.jobs import tasks
 from mangarr.library.naming import DEFAULT_TEMPLATE, DEFAULT_TEMPLATE_NO_VOLUME
@@ -17,6 +18,7 @@ from mangarr.library.scanner import scan_series
 from mangarr.metadata.base import SeriesMetadata
 from mangarr.metadata.mangaupdates import API_URL, MangaUpdatesProvider, split_author_suffix
 from mangarr.models import Base, Chapter, RootFolder, Series, SeriesStatus
+from mangarr.schemas import FolderPreviewIn
 from mangarr.sources import registry
 from mangarr.sources.base import SourceChapter, SourceSeries
 from mangarr.sources.queries import QueryPlan
@@ -110,6 +112,32 @@ async def test_same_title_gets_its_own_folder(db, monkeypatch):
     assert [s.folder_name for s in added] == ["Look Back", "Look Back (2021)", "Look Back (3)"]
     # pinned: a scan must not adopt the first series' folder for the others
     assert [s.folder_pinned for s in added] == [False, True, True]
+
+
+async def test_the_add_dialog_previews_and_keeps_that_folder(db, monkeypatch, tmp_path):
+    async def get_series(provider_id):
+        return SeriesMetadata(provider="mangaupdates", provider_id=provider_id, title="Look Back", year=2021)
+
+    monkeypatch.setattr(adding.mangaupdates, "get_series", get_series)
+    (tmp_path / "Look Back").mkdir()
+    root = RootFolder(path=str(tmp_path))
+    db.add(root)
+    await db.commit()
+    ask = FolderPreviewIn(root_folder_id=root.id, title="Look Back", year=2021)
+    assert (await folder_preview(ask, db)).matched  # nobody has claimed the folder yet
+    first = await create_series(
+        db, AddOptions(root_folder_id=root.id, folder_name="Look Back"), mangaupdates_id=1)
+    assert (first.folder_name, first.folder_pinned) == ("Look Back", False)
+
+    preview = await folder_preview(ask, db)
+    assert (preview.folder_name, preview.matched) == ("Look Back (2021)", False)
+    second = await create_series(
+        db, AddOptions(root_folder_id=root.id, folder_name=preview.folder_name), mangaupdates_id=2)
+    assert (second.folder_name, second.folder_pinned) == ("Look Back (2021)", True)
+    # choosing the shared folder on purpose still works
+    shared = await create_series(
+        db, AddOptions(root_folder_id=root.id, folder_name="Look Back", folder_pinned=True), mangaupdates_id=3)
+    assert shared.folder_name == "Look Back"
 
 
 # ---- editions

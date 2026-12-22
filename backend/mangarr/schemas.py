@@ -161,6 +161,7 @@ class FolderPreviewIn(BaseModel):
     root_folder_id: int
     title: str
     alt_titles: list[str] = Field(default_factory=list)
+    year: int | None = None
 
 
 class FolderPreviewOut(BaseModel):

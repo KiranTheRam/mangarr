@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from .. import settings_service
+from ..adding import folder_taken, free_folder_name
 from ..db import get_session
 from ..library.matcher import (
     find_series_media_files, is_complete_single_volume, manual_pdf_mappings, match_files,
@@ -907,14 +908,14 @@ async def folder_preview(body: FolderPreviewIn, session: AsyncSession = Depends(
     the scanner performs), or the default new folder derived from the title.
     Lets the add dialog show — and let the user correct — the mapping before
     the series is created."""
-    from ..util import sanitize_filename
-
     root = await session.get(RootFolder, body.root_folder_id)
     if root is None:
         raise HTTPException(404, "Root folder not found")
     probe = Series(title=body.title, alt_titles="\n".join(body.alt_titles))
     found = find_existing_folder(Path(root.path), probe)
-    default = sanitize_filename(body.title)
+    if found and await folder_taken(session, root.id, found):
+        found = None  # another series lives there
+    default = await free_folder_name(session, root.id, body.title, body.year)
     name = found or default
     resolved = Path(root.path) / name
     return FolderPreviewOut(

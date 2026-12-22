@@ -59,11 +59,25 @@ async def normalize_folder_name(session: AsyncSession, series: Series, folder_na
     return folder_name.strip("/") if not folder_name.startswith("/") else folder_name
 
 
-async def _folder_taken(session: AsyncSession, root_folder_id: int | None, folder_name: str) -> bool:
+async def folder_taken(session: AsyncSession, root_folder_id: int | None, folder_name: str) -> bool:
+    """Whether a series in the library already keeps its files in this folder."""
     names = await session.scalars(
         select(Series.folder_name).where(Series.root_folder_id == root_folder_id)
     )
     return folder_name.casefold() in {name.casefold() for name in names if name}
+
+
+async def free_folder_name(
+    session: AsyncSession, root_folder_id: int | None, title: str, *qualifiers: object,
+) -> str:
+    """The title's folder name, told apart by the first qualifier (year, then
+    provider id) that helps when another series has it. Two series can share a
+    title ("Look Back", 1991 and 2021); sharing a folder would mix their files."""
+    names = [title, *(f"{title} ({q})" for q in qualifiers if q)]
+    for name in map(sanitize_filename, names):
+        if not await folder_taken(session, root_folder_id, name):
+            return name
+    return sanitize_filename(names[-1])
 
 
 def title_keys(titles: Iterable[str]) -> set[str]:
@@ -190,12 +204,11 @@ async def create_series(
     )
     if opts.folder_name.strip():
         series.folder_name = await normalize_folder_name(session, series, opts.folder_name)
-    elif await _folder_taken(session, series.root_folder_id, series.folder_name):
-        # Two series can share a title ("Look Back", 1991 and 2021); sharing a
-        # folder would mix their chapters. Pinned so a scan can't adopt the other's.
-        series.folder_name = sanitize_filename(f"{chosen_title} ({meta.year or provider_id})")
-        if await _folder_taken(session, series.root_folder_id, series.folder_name):
-            series.folder_name = sanitize_filename(f"{chosen_title} ({provider_id})")
+    if not series.folder_pinned and await folder_taken(session, series.root_folder_id, sanitize_filename(chosen_title)):
+        if await folder_taken(session, series.root_folder_id, series.folder_name):
+            series.folder_name = await free_folder_name(
+                session, series.root_folder_id, chosen_title, meta.year, provider_id)
+        # A scan would otherwise adopt the other series' folder by its title.
         series.folder_pinned = True
     session.add(series)
     for extra in opts.extra_folders:
