@@ -1,7 +1,7 @@
 import { Icon } from "../components/Icon";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type {
   Chapter,
@@ -31,11 +31,22 @@ import {
   RenameModal,
   SourcesModal,
 } from "../components/LibraryTools";
+import SeriesActions from "../components/SeriesActions";
 import { AutomationModal, monitorModeLabel } from "../components/SeriesAutomation";
 import { RelatedTitles } from "../components/RelatedTitles";
 import { SeriesIssues } from "../components/MetadataIssues";
 import { sanitizeDescription } from "../sanitize";
 import { sourceLabel } from "../sources";
+
+type ChapterFilter = "all" | "missing" | "downloaded" | "monitored";
+
+/** Excluded chapters are ignored everywhere else, so only "all" lists them. */
+export function chapterMatchesFilter(chapter: Chapter, filter: ChapterFilter): boolean {
+  if (filter === "all") return true;
+  if (chapter.excluded) return false;
+  if (filter === "missing") return !chapter.downloaded;
+  return filter === "downloaded" ? chapter.downloaded : chapter.monitored;
+}
 
 function InteractiveSearch({
   seriesId,
@@ -144,14 +155,26 @@ function InteractiveSearch({
 
   const grabSelected = useMutation({
     mutationFn: async (releases: Release[]) => {
+      let queued = 0;
       for (const release of releases) {
-        await grabRelease(release);
+        try {
+          await grabRelease(release);
+        } catch (error) {
+          throw new Error(
+            `Queued ${queued} of ${releases.length}. ${release.title}: ${(error as Error).message}`,
+          );
+        }
+        queued++;
+        // untick what is already queued, so a retry covers only the rest
+        setSelectedDirect((current) => {
+          const next = new Set(current);
+          next.delete(releaseKey(release));
+          return next;
+        });
       }
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["queue"] });
-      onClose();
-    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["queue"] }),
+    onSuccess: () => onClose(),
   });
 
   const toggleDirect = (release: Release) => {
@@ -221,13 +244,13 @@ function InteractiveSearch({
           </div>
           {directSelectable.length > 0 && (
             <div className="release-actions">
-              <button className="btn sm" onClick={toggleAllVisibleDirect}>
+              <button className="btn sm" disabled={grabSelected.isPending} onClick={toggleAllVisibleDirect}>
                 {allVisibleDirectSelected ? "Clear selected" : "Select all"}
               </button>
               <span>{selectedVisibleDirect.length} selected</span>
               <button
                 className="btn primary sm"
-                disabled={selectedVisibleDirect.length === 0 || grabSelected.isPending}
+                disabled={selectedVisibleDirect.length === 0 || grabSelected.isPending || grab.isPending}
                 onClick={() => grabSelected.mutate(selectedVisibleDirect)}
               >
                 {grabSelected.isPending ? "Grabbing…" : "Grab selected"}
@@ -252,6 +275,8 @@ function InteractiveSearch({
                       {r.kind === "direct" && (r.chapter_id ?? soleChapterId) != null && (
                         <input
                           type="checkbox"
+                          aria-label={`Select ${r.title}`}
+                          disabled={grabSelected.isPending}
                           checked={selectedDirect.has(releaseKey(r))}
                           onChange={() => toggleDirect(r)}
                         />
@@ -921,8 +946,14 @@ function TitleEditorModal({
   );
 }
 
+/** Keyed by series, so filters, selections and notices never carry over when a
+ *  link or the command palette goes straight from one series to another. */
 export default function SeriesDetail() {
   const { id } = useParams();
+  return <SeriesPage key={id} id={id} />;
+}
+
+function SeriesPage({ id }: { id?: string }) {
   const seriesId = Number(id);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -940,6 +971,8 @@ export default function SeriesDetail() {
   const [descExpanded, setDescExpanded] = useState(false);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const toggleReveal = (k: string) => setRevealed((r) => ({ ...r, [k]: !r[k] }));
+  const [chapterFilter, setChapterFilter] = useState<ChapterFilter>("all");
+  const [showFolders, setShowFolders] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [showRename, setShowRename] = useState(false);
   const [showFiles, setShowFiles] = useState(false);
@@ -1088,11 +1121,17 @@ export default function SeriesDetail() {
     ? groupByVolume(series.chapters)
     : [{ volume: null, chapters: [...series.chapters].sort((a, b) => b.number - a.number) }];
 
+  const visibleGroups = groups
+    .map((group) => ({ ...group, shown: group.chapters.filter((c) => chapterMatchesFilter(c, chapterFilter)) }))
+    .filter((group) => group.shown.length > 0);
+
   // chapters in the order they are rendered — the basis for shift-click ranges
-  const orderedChapters = groups.flatMap((g) => g.chapters);
-  const activeChapters = orderedChapters.filter((c) => !c.excluded);
+  const orderedChapters = visibleGroups.flatMap((g) => g.shown);
+  const activeChapters = series.chapters.filter((c) => !c.excluded);
   const missingChapters = activeChapters.filter((c) => !c.downloaded);
-  const selectedList = activeChapters.filter((c) => selectedChapters.has(c.id));
+  // bulk actions only ever touch chapters the filter leaves on screen
+  const selectableMissing = orderedChapters.filter((c) => !c.excluded && !c.downloaded);
+  const selectedList = orderedChapters.filter((c) => !c.excluded && selectedChapters.has(c.id));
   const selectedIds = selectedList.map((c) => c.id);
 
   const setSelection = (ids: number[]) => setSelectedChapters(new Set(ids));
@@ -1144,8 +1183,8 @@ export default function SeriesDetail() {
   };
 
   const groupKey = (volume: number | null) => (volume === null ? "none" : String(volume));
-  const allCollapsed =
-    hasVolumes && groups.every(({ volume }) => collapsed[groupKey(volume)] ?? false);
+  const allCollapsed = groups.every(({ volume }) => collapsed[groupKey(volume)] ?? false);
+  const anyCollapsed = groups.some(({ volume }) => collapsed[groupKey(volume)] ?? false);
   const setAllCollapsed = (value: boolean) =>
     setCollapsed(Object.fromEntries(groups.map(({ volume }) => [groupKey(volume), value])));
 
@@ -1319,45 +1358,11 @@ export default function SeriesDetail() {
   return (
     <>
       <Toolbar className="series-toolbar">
+        <Link className="series-back" to="/" aria-label="Back to library">
+          <Icon name="arrow-left" /> <span>Library</span>
+        </Link>
         <button
-          className="btn"
-          title="Refresh metadata, source links, chapters, and library state; volume changes ask for confirmation"
-          onClick={() => refresh.mutate()}
-          disabled={refresh.isPending}
-        >
-          {refresh.isPending ? "Refreshing…" : <><Icon name="refresh" /> Refresh</>}
-        </button>
-        <button
-          className="btn"
-          title="Scan this series' folders and match files on disk"
-          onClick={() => scan.mutate()}
-          disabled={scan.isPending}
-        >
-          {scan.isPending ? "Scanning…" : <><Icon name="scan" /> Scan Disk</>}
-        </button>
-        <button
-          className="btn"
-          title="Browse detected files and manually map unmatched files"
-          onClick={() => setShowFiles(true)}
-        >
-          <Icon name="files" /> Files
-        </button>
-        <button
-          className="btn"
-          title="Preview and apply the configured file naming pattern"
-          onClick={() => setShowRename(true)}
-        >
-          <Icon name="rename" /> Rename
-        </button>
-        <button
-          className="btn"
-          title="Find duplicate or orphaned files that can be cleaned up"
-          onClick={() => setShowCleanup(true)}
-        >
-          <Icon name="cleanup" /> Clean up
-        </button>
-        <button
-          className="btn"
+          className="btn primary"
           title={
             missingChapters.length === 0
               ? "Every chapter is already downloaded"
@@ -1374,41 +1379,42 @@ export default function SeriesDetail() {
             })
           }
         >
-          <Icon name="search-missing" /> Search Missing
+          <Icon name="search-missing" /> Search missing
         </button>
         <button
-          className="btn"
+          className="btn search-releases"
+          aria-label="Search releases"
           title="Search direct sources and torrent indexers for this series, including whole-volume packs"
           onClick={() => setSearch({ title: `${series.title} (all releases)` })}
         >
-          <Icon name="search" /> Search Releases
+          <Icon name="search" /> <span><span>Search </span>releases</span>
         </button>
-        <button
-          className="btn"
-          title="Monitoring mode, source order, scanlation groups, upgrades, and volume merging"
-          onClick={() => setShowAutomation(true)}
-        >
-          <Icon name="settings" /> Automation
-        </button>
-        <button
-          className="btn"
-          title={series.monitored ? "Stop automatically grabbing new chapters" : "Automatically grab new chapters"}
-          onClick={() => toggleMonitor.mutate()}
-          disabled={toggleMonitor.isPending}
-        >
-          {series.monitored ? <><Icon name="bookmark" /> Monitored</> : <><Icon name="bookmark-off" /> Unmonitored</>}
-        </button>
-        <button
-          className="btn danger"
-          title="Remove this series from Mangarr without deleting files"
-          disabled={deleteSeries.isPending}
-          onClick={() => {
-            if (confirm(`Remove "${series.title}" from library? Files on disk are kept.`))
-              deleteSeries.mutate();
-          }}
-        >
-          <Icon name="close" />
-        </button>
+        <SeriesActions
+          files={[
+            { label: "Browse files", icon: "files", run: () => setShowFiles(true),
+              hint: "Browse detected files and manually map unmatched files" },
+            { label: scan.isPending ? "Scanning…" : "Scan disk", icon: "scan",
+              disabled: scan.isPending, run: () => scan.mutate(),
+              hint: "Scan this series' folders and match files on disk" },
+            { label: "Rename files", icon: "rename", run: () => setShowRename(true),
+              hint: "Preview and apply the configured file naming pattern" },
+            { label: "Clean up", icon: "cleanup", run: () => setShowCleanup(true),
+              hint: "Find duplicate or orphaned files that can be cleaned up" },
+          ]}
+          series={[
+            { label: refresh.isPending ? "Refreshing…" : "Refresh metadata", icon: "refresh",
+              disabled: refresh.isPending, run: () => refresh.mutate(),
+              hint: "Refresh metadata, source links, chapters, and library state; volume changes ask for confirmation" },
+            { label: "Automation", icon: "settings", run: () => setShowAutomation(true),
+              hint: "Monitoring mode, source order, scanlation groups, upgrades, and volume merging" },
+            { label: "Remove series", icon: "close", disabled: deleteSeries.isPending,
+              hint: "Remove this series from Mangarr without deleting files",
+              run: () => {
+                if (confirm(`Remove "${series.title}" from library? Files on disk are kept.`))
+                  deleteSeries.mutate();
+              } },
+          ]}
+        />
       </Toolbar>
       <div className="content">
         {busyNotice && (
@@ -1539,23 +1545,30 @@ export default function SeriesDetail() {
                 {series.upgrades_enabled && <span className="pill blue">Upgrades</span>}
                 {series.merge_volumes && <span className="pill blue">Merges volumes</span>}
               </div>
+              <button
+                className="btn series-monitor"
+                aria-pressed={series.monitored}
+                title={series.monitored ? "Stop automatically grabbing new chapters" : "Automatically grab new chapters"}
+                onClick={() => toggleMonitor.mutate()}
+                disabled={toggleMonitor.isPending}
+              >
+                <Icon name={series.monitored ? "bookmark" : "bookmark-off"} />
+                {series.monitored ? "Monitored" : "Unmonitored"}
+              </button>
             </div>
-            <div style={{ marginBottom: 10 }}>
-              {series.genres
-                .split(",")
-                .filter(Boolean)
-                .map((g) => (
-                  <span className="tag" key={g}>
-                    {g}
-                  </span>
+            {series.genres && (
+              <div className="series-genres">
+                {series.genres.split(",").filter(Boolean).map((genre) => (
+                  <span className="tag" key={genre}>{genre}</span>
                 ))}
-            </div>
+              </div>
+            )}
             <div
               className={`series-desc${descExpanded ? " expanded" : ""}`}
               onClick={() => setDescExpanded((v) => !v)}
               dangerouslySetInnerHTML={{ __html: sanitizeDescription(series.description) }}
             />
-            <div style={{ marginTop: 12, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+            <div className="series-links">
               {series.source_links.map((sl) => (
                 <span className="tag" key={sl.id} title={sl.external_title}>
                   <Icon name="link" /> {sl.source_name}
@@ -1564,8 +1577,11 @@ export default function SeriesDetail() {
               <button className="btn sm" onClick={() => setShowSources(true)}>
                 {series.source_links.length ? "Edit sources" : "Add sources"}
               </button>
+              <button className="btn sm" aria-expanded={showFolders} onClick={() => setShowFolders(!showFolders)}>
+                <Icon name="folder" size={16} /> Folders
+              </button>
             </div>
-            <FoldersPanel seriesId={seriesId} onChanged={invalidate} />
+            {showFolders && <FoldersPanel seriesId={seriesId} onChanged={invalidate} />}
           </div>
         </div>
 
@@ -1574,16 +1590,38 @@ export default function SeriesDetail() {
         <SeriesIssues issues={seriesIssues} onChanged={invalidate} />
 
         {series.chapters.length > 0 && (
+          <div className="chapter-filters">
+            <h3>Chapters</h3>
+            <span>{missingChapters.length} missing</span>
+            <select
+              aria-label="Filter chapters"
+              value={chapterFilter}
+              onChange={(event) => setChapterFilter(event.target.value as ChapterFilter)}
+            >
+              <option value="all">All chapters</option>
+              <option value="missing">Missing</option>
+              <option value="downloaded">Downloaded</option>
+              <option value="monitored">Monitored</option>
+            </select>
+            {hasVolumes && !allCollapsed && (
+              <button className="btn" onClick={() => setAllCollapsed(true)}>Collapse all</button>
+            )}
+            {hasVolumes && anyCollapsed && (
+              <button className="btn" onClick={() => setAllCollapsed(false)}>Expand all</button>
+            )}
+          </div>
+        )}
+        {orderedChapters.length > 0 && (
           <div className="chapter-selection">
             <span className="selection-count">
               {selectedIds.length > 0 ? `${selectedIds.length} selected` : "Select chapters"}
             </span>
             <button
               className="btn sm"
-              disabled={missingChapters.length === 0}
-              onClick={() => setSelection(missingChapters.map((c) => c.id))}
+              disabled={selectableMissing.length === 0}
+              onClick={() => setSelection(selectableMissing.map((c) => c.id))}
             >
-              Select missing ({missingChapters.length})
+              Select missing ({selectableMissing.length})
             </button>
             {selectedIds.length > 0 && (
               <>
@@ -1618,25 +1656,20 @@ export default function SeriesDetail() {
           <p style={{ color: "var(--text-dim)" }}>
             No chapters found yet — sources may still be syncing. Use Refresh to retry.
           </p>
+        ) : orderedChapters.length === 0 ? (
+          <p style={{ color: "var(--text-dim)" }}>No chapters match this filter.</p>
         ) : !hasVolumes ? (
-          chapterRows(groups[0].chapters)
+          chapterRows(orderedChapters)
         ) : (
-          <>
-          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 6 }}>
-            <button
-              className="btn sm"
-              title={allCollapsed ? "Expand every volume section" : "Collapse every volume section"}
-              onClick={() => setAllCollapsed(!allCollapsed)}
-            >
-              {allCollapsed ? <><Icon name="chevron-right" /> Expand all</> : <><Icon name="chevron-down" /> Collapse all</>}
-            </button>
-          </div>
-          {groups.map(({ volume, chapters }) => {
+          visibleGroups.map(({ volume, chapters, shown }) => {
             const key = groupKey(volume);
             const isCollapsed = collapsed[key] ?? false;
             const included = chapters.filter((c) => !c.excluded);
             const downloaded = included.filter((c) => c.downloaded).length;
-            const allMonitored = included.length > 0 && included.every((c) => c.monitored);
+            // like the bulk actions, the bookmark leaves filtered-out chapters alone
+            const toggled = shown.filter((c) => !c.excluded);
+            const allMonitored = toggled.length > 0 && toggled.every((c) => c.monitored);
+            const toggleScope = chapterFilter === "all" ? "this volume" : `the ${toggled.length} chapter(s) shown`;
             // the single archive file backing this volume, if it is one
             const files = new Set(
               included.filter((c) => c.downloaded && c.file_path).map((c) => c.file_path),
@@ -1652,12 +1685,12 @@ export default function SeriesDetail() {
                   <span className="chevron">{isCollapsed ? <Icon name="chevron-right" /> : <Icon name="chevron-down" />}</span>
                   <button
                     className={`monitor-toggle${allMonitored ? " on" : ""}`}
-                    title={included.length === 0 ? "Every chapter in this volume is excluded" : allMonitored ? "Unmonitor this volume" : "Monitor this volume"}
+                    title={included.length === 0 ? "Every chapter in this volume is excluded" : `${allMonitored ? "Unmonitor" : "Monitor"} ${toggleScope}`}
                     disabled={included.length === 0}
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleChapter.mutate({
-                        chapterIds: included.map((c) => c.id),
+                        chapterIds: toggled.map((c) => c.id),
                         monitored: !allMonitored,
                       });
                     }}
@@ -1687,11 +1720,10 @@ export default function SeriesDetail() {
                 {revealed[`v${key}`] && archiveFile && (
                   <div className="filepath volume-filepath">{archiveFile}</div>
                 )}
-                {!isCollapsed && chapterRows(chapters)}
+                {!isCollapsed && chapterRows(shown)}
               </div>
             );
-          })}
-          </>
+          })
         )}
       </div>
 

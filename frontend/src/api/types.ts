@@ -222,6 +222,18 @@ export interface HistoryItem {
   series_title: string;
 }
 
+/** One recurring background task: its timing and latest check. */
+export interface ScheduledTask {
+  id: string;
+  interval_seconds: number;
+  next_run_at: string | null;
+  running: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  outcome: string;
+  detail: string;
+}
+
 export interface WantedItem {
   chapter_id: number;
   series_id: number;

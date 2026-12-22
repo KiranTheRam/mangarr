@@ -22,6 +22,7 @@ const artwork = {
   "history": <><path d="M4 11a8 8 0 1 1 2.2 6.2M4 5v6h6M12 7v5l3 2"/></>,
   "library": <><rect x="4" y="5" width="4" height="14" rx="0.6"/><rect x="10" y="5" width="4" height="14" rx="0.6"/><rect x="16" y="5" width="4" height="14" rx="0.6" transform="rotate(-8 18 12)"/></>,
   "link": <><path d="m10 14 4-4M8 16H6a4 4 0 0 1 0-8h3m6 0h3a4 4 0 1 1 0 8h-3"/></>,
+  "more": <g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></g>,
   "refresh": <><path d="M19 9a7.5 7.5 0 0 0-13-2L4 9m0-5v5h5M5 15a7.5 7.5 0 0 0 13 2l2-2m0 5v-5h-5"/></>,
   "rename": <><path d="m5 16-.5 3.5L8 19 19 8l-3-3zM14.5 6.5l3 3M5 21h14"/></>,
   "scan": <><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M7 9h10M7 15h4m5 0h1"/></>,

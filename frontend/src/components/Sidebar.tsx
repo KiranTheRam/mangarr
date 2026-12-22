@@ -31,11 +31,11 @@ export default function Sidebar({ onSearch }: { onSearch: () => void }) {
     <div className="sidebar">
       <div className="sidebar-logo">
         <img className="logo-mark" src="/mangarr-icon.svg" alt="" />
-        mangarr
+        <span className="logo-text">mangarr</span>
       </div>
-      <button type="button" className="sidebar-search" onClick={onSearch}>
+      <button type="button" className="sidebar-search" title="Go to…" onClick={onSearch}>
         <span className="icon"><Icon name="search" /></span>
-        Go to…
+        <span className="nav-label">Go to…</span>
         <kbd>{paletteShortcut}</kbd>
       </button>
       <nav>
@@ -45,9 +45,10 @@ export default function Sidebar({ onSearch }: { onSearch: () => void }) {
             to={item.to}
             end={item.to === "/"}
             className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
+            title={item.label}
           >
             <span className="icon"><Icon name={item.icon} /></span>
-            {item.label}
+            <span className="nav-label">{item.label}</span>
             {item.to === "/activity" && queue && queue.length > 0 && (
               <span className="nav-badge">{queue.length}</span>
             )}

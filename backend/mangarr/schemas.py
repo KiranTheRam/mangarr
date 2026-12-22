@@ -484,6 +484,17 @@ class SystemStatus(BaseModel):
     queue_count: int
 
 
+class ScheduledTaskOut(BaseModel):
+    id: str
+    interval_seconds: int
+    next_run_at: datetime | None
+    running: bool
+    started_at: datetime | None
+    finished_at: datetime | None
+    outcome: str  # "" until the first check finishes
+    detail: str
+
+
 # ---- library import / scan / rename ----
 
 class ScanResultOut(BaseModel):
