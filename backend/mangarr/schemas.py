@@ -449,6 +449,18 @@ class ApiKeyCreateIn(BaseModel):
     name: str
 
 
+class ProwlarrImportIn(BaseModel):
+    url: str
+    api_key: str
+
+
+class ProwlarrIndexerOut(BaseModel):
+    name: str
+    url: str  # its Torznab API URL
+    categories: str  # "" when it offers neither comics nor books
+    enabled: bool
+
+
 class QbtTestIn(BaseModel):
     url: str
     username: str

@@ -5,12 +5,14 @@ import { api, browserAuthMode, updateBrowserLogin } from "../api/client";
 import type {
   ApiKey,
   KavitaTestResult,
+  ProwlarrIndexer,
   RootFolder,
   Settings as SettingsType,
   SourceFailure,
 } from "../api/types";
 import { ImageOptimizationPreview } from "../components/ImageOptimizationPreview";
 import { FolderBrowser } from "../components/FolderBrowser";
+import { ProwlarrImport } from "../components/ProwlarrImport";
 import { ErrorNotice, Spinner, Toggle, Toolbar } from "../components/common";
 import { useFailingSources } from "../components/FailingSources";
 import { SOURCE_LABELS, SUWAYOMI_PREFIX, sourceLabel, suwayomiEntries, type SuwayomiEntry } from "../sources";
@@ -238,6 +240,20 @@ interface TorznabConfig {
   enabled: boolean;
 }
 
+const newIndexerId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/** Torznab entries for indexers picked from Prowlarr. Names must be unique. */
+export function importedIndexers(existing: TorznabConfig[], found: ProwlarrIndexer[], apiKey: string): TorznabConfig[] {
+  const names = new Set(existing.map((entry) => entry.name));
+  return found.map(({ name, url, categories }) => {
+    let unique = name;
+    for (let n = 1; names.has(unique); n++) unique = `${name} (Prowlarr${n > 1 ? ` ${n}` : ""})`;
+    names.add(unique);
+    return { id: newIndexerId(), name: unique, url, api_key: apiKey, categories, search_type: "search", enabled: true };
+  });
+}
+
 export function TorznabSettings({ form, setForm }: { form: SettingsType; setForm: (form: SettingsType) => void }) {
   const entries: TorznabConfig[] = JSON.parse(form.torznab_indexers || "[]");
   const update = (next: TorznabConfig[]) => setForm({ ...form, torznab_indexers: JSON.stringify(next) });
@@ -257,7 +273,9 @@ export function TorznabSettings({ form, setForm }: { form: SettingsType; setForm
         <button className="btn sm" onClick={() => update(entries.filter((_, i) => i !== index))}>Remove indexer</button>
       </fieldset>;
     })}
-    <button className="btn" onClick={() => update([...entries, { id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join(""), name: "", url: "", api_key: "", categories: "7030", search_type: "search", enabled: true }])}>Add Torznab indexer</button>
+    <button className="btn" onClick={() => update([...entries, { id: newIndexerId(), name: "", url: "", api_key: "", categories: "7030", search_type: "search", enabled: true }])}>Add Torznab indexer</button>
+    <ProwlarrImport addedUrls={entries.map((entry) => entry.url)}
+      onAdd={(found, apiKey) => update([...entries, ...importedIndexers(entries, found, apiKey)])} />
     <div className="form-row"><label htmlFor="torrent-templates">Default torrent query templates</label><textarea id="torrent-templates" value={form.torrent_query_templates ?? "{series}"} onChange={(e) => setForm({ ...form, torrent_query_templates: e.target.value })} /></div>
     <p className="section-hint">One variant per line (up to 10). Tokens: {"{series}, {chapter}, {volume}, {year}"}. Examples: {"{series} c{chapter:03d}"} or {"{series} v{volume:02d}"}. Decimal chapter numbers are preserved. Volume queries require chapter-to-volume metadata. Override these in a series' Automation options.</p>
     <div className="form-row"><label>Scheduled torrent fallback</label><Toggle label="Search torrents for missing monitored chapters" on={form.torrent_monitor_enabled === "true"} onChange={(enabled) => setForm({ ...form, torrent_monitor_enabled: String(enabled) })} /></div>

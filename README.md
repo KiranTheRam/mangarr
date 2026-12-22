@@ -652,6 +652,14 @@ uses for manga/books. Search type defaults to `search`; select `book` only
 when the indexer supports it. API keys are masked after saving. Changing a
 saved API URL requires re-entering its key.
 
+If you use Prowlarr, **Import from Prowlarr** in the same section fills these in
+for you: enter its address and API key, load its torrent indexers, and add the
+ones you want. This is a one-time copy, so load them again after adding indexers
+in Prowlarr. Each gets the category it offers: comics (`7030`), or books (`7000`)
+when it has no comics category. Prowlarr returns nothing, without an error, for a
+category an indexer lacks; Nyaa needs `7000` there. Mangarr also searches Nyaa
+itself, so importing it as well is usually unnecessary.
+
 Enable and configure qBittorrent to include torrent releases in **Search
 Releases**. Nyaa and direct sources keep their existing controls. Results show
 the configured feed/tracker, size, seeders, and leechers. Both magnets and

@@ -9,6 +9,14 @@ export interface KavitaLibrary {
   folders: string[];
 }
 
+export interface ProwlarrIndexer {
+  name: string;
+  url: string;
+  /** Empty when the indexer offers neither comics nor books. */
+  categories: string;
+  enabled: boolean;
+}
+
 export interface KavitaTestResult {
   ok: boolean;
   version: string;

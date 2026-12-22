@@ -10,6 +10,8 @@ from ..schemas import (
     KavitaLibraryOut,
     KavitaTestIn,
     KavitaTestOut,
+    ProwlarrImportIn,
+    ProwlarrIndexerOut,
     QbtTestIn,
     SuwayomiSourceOut,
     SuwayomiTestIn,
@@ -157,6 +159,18 @@ async def suwayomi_test(body: SuwayomiTestIn, session: AsyncSession = Depends(ge
             for s in found
         ],
     )
+
+
+@router.post("/prowlarr/indexers", response_model=list[ProwlarrIndexerOut])
+async def prowlarr_indexers(body: ProwlarrImportIn):
+    """List Prowlarr's torrent indexers for the settings page to add. The
+    connection itself is not saved."""
+    from ..sources.prowlarr import ProwlarrError, list_indexers
+
+    try:
+        return await list_indexers(body.url, body.api_key)
+    except ProwlarrError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/qbittorrent/test")
