@@ -1243,7 +1243,7 @@ function SeriesPage({ id }: { id?: string }) {
                     {series.special_downloaded_count} / {series.special_count} specials
                   </span>
                 )}
-                {series.total_volumes && <span>{series.total_volumes} volumes</span>}
+                {series.total_volumes && <span>{series.total_volumes} volume{series.total_volumes === 1 ? "" : "s"}</span>}
                 {series.cadence_label && (
                   <span title="Release rhythm from MangaUpdates release dates">
                     {series.cadence_label}
