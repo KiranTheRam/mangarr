@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from mangarr import adding
 from mangarr.adding import AddOptions, create_series
+from mangarr.automation import number_one_shot
 from mangarr.jobs import tasks
 from mangarr.library.naming import DEFAULT_TEMPLATE, DEFAULT_TEMPLATE_NO_VOLUME
 from mangarr.library.scanner import scan_series
@@ -17,9 +18,9 @@ from mangarr.metadata.base import SeriesMetadata
 from mangarr.metadata.mangaupdates import API_URL, MangaUpdatesProvider, split_author_suffix
 from mangarr.models import Base, Chapter, RootFolder, Series, SeriesStatus
 from mangarr.sources import registry
-from mangarr.sources.base import SourceSeries
+from mangarr.sources.base import SourceChapter, SourceSeries
 from mangarr.sources.queries import QueryPlan
-from mangarr.sources.wikipedia import parse_volume_map
+from mangarr.sources.wikipedia import parse_chapter_metadata
 from mangarr.titles import is_other_edition, names_only_series
 from mangarr.torrent_selection import torrent_coverage
 
@@ -77,6 +78,17 @@ async def test_search_falls_back_to_every_type():
     results = await MangaUpdatesProvider(client=httpx.AsyncClient()).search("Only a Novel")
     assert [r.title for r in results] == ["Only a Novel"]
     assert b"filter_types" not in route.calls[1].request.content
+
+
+@respx.mock
+async def test_exact_title_is_ranked_first():
+    respx.post(f"{API_URL}/series/search").respond(json={"results": [
+        {"record": {"series_id": 1, "title": "Androids Don't Look Back"}},
+        {"record": {"series_id": 2, "title": "Furimuite"}, "hit_title": "Turn Around"},
+        {"record": {"series_id": 3, "title": "Look Back (FUJIMOTO Tatsuki)"}},
+    ]})
+    results = await MangaUpdatesProvider(client=httpx.AsyncClient()).search("look back")
+    assert [r.provider_id for r in results] == ["3", "1", "2"]
 
 
 # ---- series that share a title
@@ -225,12 +237,40 @@ def test_automatic_search_counts_an_unnumbered_book():
 # ---- Wikipedia lists that restart
 
 def test_volumes_that_count_from_one_again_are_not_chapter_numbers():
+    # 20th Century Boys: every volume restarts, the first carries an editor's
+    # note after the template name, and a sequel reuses volume numbers below it
     listing = "\n".join(
-        "{{Graphic novel list\n| VolumeNumber = %d\n| ChapterList = {{Numbered list|%s}}\n}}"
-        % (volume, "|".join(f"V{volume}C{n}" for n in range(1, 12)))
-        for volume in (1, 2, 3)
+        "{{Graphic novel list%s\n| VolumeNumber = %d\n| ChapterList = {{Numbered list|%s}}\n}}"
+        % (note, volume, "|".join(f"V{volume}C{n}" for n in range(1, 12)))
+        for volume, note in ((1, "\n<!-- PLEASE NOTE -->"), (2, ""), (3, ""), (1, ""), (2, ""))
     )
-    assert parse_volume_map(listing) == {float(n): 1 for n in range(1, 12)}
+    rows = parse_chapter_metadata(listing)
+    assert [(row.number, row.volume, row.title) for row in rows] == [
+        (float(n), 1, f"V1C{n}") for n in range(1, 12)
+    ]
+
+
+# ---- one-shots
+
+def listing(*numbers):
+    return [SourceChapter("mangaplus", str(n), number=float(n)) for n in numbers]
+
+
+def one_shot(status=SeriesStatus.FINISHED, **owned):
+    rows = [Chapter(number=float(n[1:]), downloaded=got) for n, got in owned.items()]
+    return SimpleNamespace(status=status, chapters=rows)
+
+
+@pytest.mark.parametrize("series, numbers, expected", [
+    (one_shot(), [0], [1]),
+    (one_shot(c1=True), [0, 0], [1, 1]),
+    (one_shot(c0=True), [0], [0]),  # already on disk under that number
+    (one_shot(c1=False, c2=False), [0], [0]),  # a prologue
+    (one_shot(status=SeriesStatus.RELEASING), [0], [0]),
+    (one_shot(), [0, 1], [0, 1]),
+])
+def test_unnumbered_one_shot_is_chapter_one(series, numbers, expected):
+    assert [ch.number for ch in number_one_shot(listing(*numbers), series)] == expected
 
 
 # ---- queries

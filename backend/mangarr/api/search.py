@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from .. import settings_service
-from ..automation import select_for_series, volume_gaps
+from ..automation import number_one_shot, select_for_series, volume_gaps
 from ..db import get_session
 from ..metadata.anilist import provider as anilist
 from ..metadata.mangaupdates import provider as mangaupdates
@@ -225,7 +225,8 @@ async def search_releases(
                 health.record_failure(src.name, exc)
                 log.warning("chapter list failed on %s for %r: %r", src.name, external_id, exc)
                 continue
-            source_chapters = [sc for sc in catalog if not isinstance(sc, SourceVolume)]
+            source_chapters = number_one_shot(
+                [sc for sc in catalog if not isinstance(sc, SourceVolume)], series)
             # Books require an established series link. A fuzzy search hit
             # is not enough to claim multiple chapters in one operation.
             if link is not None:

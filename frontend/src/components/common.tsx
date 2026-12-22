@@ -116,8 +116,13 @@ export function formatBytes(bytes: number): string {
   return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
 }
 
+/** Extras go to hundredths (167.75), so never round to one decimal. */
+export function chapterNumber(number: number): string {
+  return String(Number(number.toFixed(3)));
+}
+
 export function chapterLabel(number: number, volume?: number | null): string {
-  const ch = Number.isInteger(number) ? number.toString() : number.toFixed(1);
+  const ch = chapterNumber(number);
   return volume != null ? `Vol. ${volume} Ch. ${ch}` : `Ch. ${ch}`;
 }
 

@@ -31,6 +31,7 @@ from ..automation import (
     is_upgrade,
     mergeable_volumes,
     needs_threshold_resolution,
+    number_one_shot,
     prefer_complete_volumes,
     select_for_series,
     split_lines,
@@ -229,7 +230,8 @@ async def _list_releases_cached(
         if cache is not None:
             cache[key] = chapters
     return (
-        select_for_series([r for r in chapters if not isinstance(r, SourceVolume)], series),
+        select_for_series(number_one_shot(
+            [r for r in chapters if not isinstance(r, SourceVolume)], series), series),
         select_for_series([r for r in chapters if isinstance(r, SourceVolume)], series),
     )
 

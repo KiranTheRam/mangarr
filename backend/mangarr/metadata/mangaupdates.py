@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 import httpx
 
 from .. import USER_AGENT
+from ..titles import source_title_key
 from ..util import RateLimiter, rl_request
 from .base import MetadataProvider, SeriesMetadata
 
@@ -162,7 +163,7 @@ class MangaUpdatesProvider(MetadataProvider):
         if not data.get("results"):
             data = await self._request("POST", "/series/search", json=body)
         results = []
-        for item in (data.get("results") or [])[:limit]:
+        for item in data.get("results") or []:
             meta = self._to_metadata(item["record"])
             # hit_title is the associated title the query matched — search
             # records don't carry the full associated list, so keep it
@@ -170,7 +171,13 @@ class MangaUpdatesProvider(MetadataProvider):
             if hit and hit != meta.title and hit not in meta.alt_titles:
                 meta.alt_titles.append(hit)
             results.append(meta)
-        return results
+        # MangaUpdates ranks by relevance, which can put "Androids Don't Look
+        # Back" above "Look Back". An exact title belongs on top.
+        wanted = source_title_key(query)
+        results.sort(key=lambda meta: wanted not in {
+            source_title_key(title) for title in (meta.title, *meta.alt_titles)
+        })
+        return results[:limit]
 
     async def get_series(self, provider_id: str) -> SeriesMetadata | None:
         try:
