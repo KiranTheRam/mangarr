@@ -115,12 +115,12 @@ def _content_source_names(values: dict[str, str]) -> list[str]:
     (metadata-only sources such as VIZ are never grabbed from)."""
     return [
         src.name for src in registry.enabled_direct_sources(values)
-        if src.name in settings_service.CONTENT_SOURCE_NAMES
+        if registry.serves_chapters(src.name)
     ]
 
 
 def _check_source_names(names: list[str], field: str) -> None:
-    unknown = [n for n in names if n not in settings_service.CONTENT_SOURCE_NAMES]
+    unknown = [n for n in names if not registry.serves_chapters(n)]
     if unknown:
         raise HTTPException(422, f"{field}: unknown source(s) {', '.join(unknown)}")
 

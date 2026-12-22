@@ -52,6 +52,8 @@ _GENERIC_NUMBER = re.compile(
 
 
 def source_authority(source: str | None) -> int:
+    if source and source.startswith("suwayomi:"):
+        return 10  # titles and volumes read from chapter names on reader sites
     return SOURCE_AUTHORITY.get(source or "", 20)
 
 

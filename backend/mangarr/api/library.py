@@ -65,7 +65,7 @@ from ..schemas import (
     VolumeResyncOut,
     VolumeResyncPreviewOut,
 )
-from ..sources import health, registry
+from ..sources import health, registry, suwayomi
 from ..titles import metadata_titles
 
 router = APIRouter(tags=["library"])
@@ -480,9 +480,15 @@ async def list_failing_sources():
 
 
 @router.get("/sources", response_model=list[str])
-async def list_sources():
+async def list_sources(session: AsyncSession = Depends(get_session)):
     """Names of the direct sources that can be linked/searched."""
-    return list(registry.DIRECT_SOURCES.keys())
+    return list(registry.configured_direct_sources(await settings_service.get_all(session)))
+
+
+@router.get("/sources/labels", response_model=dict[str, str])
+async def list_source_labels(session: AsyncSession = Depends(get_session)):
+    """Display names of the Suwayomi sources; the UI knows the built-in ones."""
+    return suwayomi.labels(await settings_service.get_all(session))
 
 
 @router.get("/series/{series_id}/sources/search", response_model=list[SourceCandidateOut])
@@ -491,8 +497,8 @@ async def source_search(
     session: AsyncSession = Depends(get_session),
 ):
     await _load(session, series_id)  # 404 if series missing
-    values = await registry.apply_settings(session)  # noqa: F841 (configures sources)
-    src = registry.DIRECT_SOURCES.get(source_name)
+    values = await registry.apply_settings(session)
+    src = registry.configured_direct_sources(values).get(source_name)
     if src is None:
         raise HTTPException(404, f"Unknown source {source_name!r}")
     try:
@@ -513,8 +519,8 @@ async def source_details(
     session: AsyncSession = Depends(get_session),
 ):
     await _load(session, series_id)
-    await registry.apply_settings(session)
-    src = registry.DIRECT_SOURCES.get(source_name)
+    values = await registry.apply_settings(session)
+    src = registry.configured_direct_sources(values).get(source_name)
     if src is None:
         raise HTTPException(404, f"Unknown source {source_name!r}")
     try:

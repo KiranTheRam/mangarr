@@ -60,6 +60,10 @@ design; it is the automation half of your manga stack.
     Referer. JPEG URLs explicitly request the CDN's JPEG variant. Returned
     bytes are preserved without recompression.
     WebP responses are still packaged as WebP even at a `.jpg` URL.
+  - **Suwayomi** (optional) — use the extensions installed in your own
+    [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) server as extra
+    sources, each with its own place in the priority order. See
+    [Suwayomi sources](#suwayomi-sources-optional).
   - **Nyaa.si** (torrents) — Literature/English-translated category, sent to
     qBittorrent; completed downloads are imported automatically (volume packs,
     chapter archives, or loose-image folders). Imports **hardlink** by
@@ -601,6 +605,39 @@ legitimate.
   source/metadata plugin interfaces are already in place.
 - Discord notifications, and notifications on grab (a webhook on import
   already exists — see Features).
+
+## Suwayomi sources (optional)
+
+[Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) runs
+Tachiyomi/Mihon extensions. Mangarr can use them as sources, which adds sites it
+has no built-in support for and a fallback for the ones it does.
+
+1. Run Suwayomi v2.4.2373 or newer where Mangarr can reach it. v2.4.2366 is the
+   oldest version that works, but it has known security problems. Install the
+   extensions you want in Suwayomi itself.
+2. In **Settings → Suwayomi**, enter its URL and login, then select **Test and
+   load sources**. No login, basic authentication and Suwayomi's UI login are
+   supported; its "simple login" is not.
+3. Add the sources you want and save. They join the end of the **Sources** list,
+   where you can reorder or disable them like any other source.
+4. Link series under **Edit sources** on the series page. Once you trust a
+   site's matches, turn on **Auto-link** to link series by title on refresh.
+
+Things to know:
+
+- Mangarr reads pages straight through Suwayomi and writes the CBZ itself.
+  Nothing is added to Suwayomi's own download queue or library.
+- Each check makes Suwayomi load the series from its site. Scheduled checks
+  reuse Suwayomi's list for six hours; refreshing a series asks the site.
+- Chapter numbers are read from chapter names. Chapters without a clear number
+  are left out: whole volumes, several chapters in one, separately numbered side
+  stories, and later seasons that restart their numbering.
+- A few extensions cover sites Mangarr already reads itself. The settings page
+  marks them; add those only as a backup.
+- Links store the site's own addresses. If Suwayomi's database is rebuilt, a link
+  never moves to a different series, but you may have to link the series again.
+- The Mangarr download proxy does not apply. Configure a proxy or FlareSolverr
+  in Suwayomi, which is what contacts the sites.
 
 ## Torznab, Prowlarr, and Jackett (optional)
 

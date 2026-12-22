@@ -27,6 +27,8 @@ _failures: dict[str, SourceFailure] = {}
 def describe(exc: BaseException) -> str:
     """A short reason fit for the UI. Exception text is never used: it can
     carry signed URLs or credentials."""
+    if reason := getattr(exc, "public_reason", ""):
+        return reason
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if status in (401, 403):
         return f"refused the request (HTTP {status})"

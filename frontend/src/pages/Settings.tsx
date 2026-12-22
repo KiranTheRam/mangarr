@@ -13,7 +13,8 @@ import { ImageOptimizationPreview } from "../components/ImageOptimizationPreview
 import { FolderBrowser } from "../components/FolderBrowser";
 import { ErrorNotice, Spinner, Toggle, Toolbar } from "../components/common";
 import { useFailingSources } from "../components/FailingSources";
-import { SOURCE_LABELS } from "../sources";
+import { SOURCE_LABELS, SUWAYOMI_PREFIX, sourceLabel, suwayomiEntries, type SuwayomiEntry } from "../sources";
+import { SuwayomiSettings } from "../components/SuwayomiSettings";
 
 function BrowserSecurity({ dirty }: { dirty: boolean }) {
   const [busy, setBusy] = useState(false);
@@ -297,7 +298,8 @@ function orderedSourceNames(form: SettingsType): string[] {
         key.endsWith("_enabled") &&
         !key.endsWith("_proxy_enabled"),
     )
-    .map((key) => key.slice("source_".length, -"_enabled".length));
+    .map((key) => key.slice("source_".length, -"_enabled".length))
+    .concat(suwayomiEntries(form.suwayomi_sources).map((entry) => SUWAYOMI_PREFIX + entry.id));
   const order = (form.source_priority ?? "")
     .split(",")
     .map((source) => source.trim())
@@ -321,6 +323,9 @@ export function SourcePriority({
   failures?: SourceFailure[];
 }) {
   const order = orderedSourceNames(form);
+  const extensions = new Map<string, SuwayomiEntry>(
+    suwayomiEntries(form.suwayomi_sources).map((entry) => [SUWAYOMI_PREFIX + entry.id, entry]),
+  );
 
   const move = (index: number, delta: number) => {
     const next = [...order];
@@ -333,7 +338,9 @@ export function SourcePriority({
   return (
     <div className="priority-list">
       {order.map((name, i) => {
-        const enabled = form[`source_${name}_enabled`] === "true";
+        const extension = extensions.get(name);
+        const label = extension ? extension.name : sourceLabel(name);
+        const enabled = extension ? extension.enabled : form[`source_${name}_enabled`] === "true";
         const failure = failures?.find((f) => f.source_name === name);
         return (
           <div className={`priority-row${enabled ? "" : " disabled"}`} key={name}>
@@ -351,9 +358,9 @@ export function SourcePriority({
                 <Icon name="arrow-down" />
               </button>
             </span>
-            <span className="priority-name">{SOURCE_LABELS[name] ?? name}</span>
+            <span className="priority-name">{label}</span>
             <span className="priority-hint">
-              {SOURCE_HINTS[name] ?? ""}
+              {extension ? "Through Suwayomi." : SOURCE_HINTS[name] ?? ""}
               {enabled && failure && (
                 <span className="priority-failing">
                   {" "}Not working since {new Date(failure.since).toLocaleString()}: {failure.reason}.
@@ -380,14 +387,16 @@ export function SourcePriority({
               <span>Enabled</span>
               <Toggle
                 on={enabled}
-                label={`${enabled ? "Disable" : "Enable"} ${SOURCE_LABELS[name] ?? name}`}
-                onChange={(v) => {
-                  const next = {
-                    ...form,
-                    [`source_${name}_enabled`]: v ? "true" : "false",
-                  };
-                  setForm(next);
-                }}
+                label={`${enabled ? "Disable" : "Enable"} ${label}`}
+                onChange={(v) =>
+                  setForm(extension
+                    ? {
+                        ...form,
+                        suwayomi_sources: JSON.stringify([...extensions.values()].map((entry) =>
+                          entry.id === extension.id ? { ...entry, enabled: v } : entry)),
+                      }
+                    : { ...form, [`source_${name}_enabled`]: v ? "true" : "false" })
+                }
               />
             </span>
           </div>
@@ -804,6 +813,8 @@ export default function Settings() {
     onSuccess: (data) => {
       queryClient.setQueryData(["settings"], data);
       queryClient.invalidateQueries({ queryKey: ["series"] });
+      queryClient.invalidateQueries({ queryKey: ["sources"] });
+      queryClient.invalidateQueries({ queryKey: ["source-labels"] });
       setForm(data);
     },
   });
@@ -1026,6 +1037,8 @@ export default function Settings() {
             {text("mangadex_language")}
           </div>
         </div>
+
+        <SuwayomiSettings form={form} setForm={setForm} />
 
         <TorznabSettings form={form} setForm={setForm} />
 

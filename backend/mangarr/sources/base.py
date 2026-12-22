@@ -1,11 +1,17 @@
 import re
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 
 import httpx
 
 from ..util import RateLimiter, rl_request
+
+
+# True in scheduled passes, where a source that is costly to ask may answer from
+# a recent copy. Anything the user starts gets a live answer.
+background_check: ContextVar[bool] = ContextVar("background_check", default=False)
 
 
 def is_volume_release(title: str) -> bool:
@@ -96,6 +102,8 @@ class DirectSource(ABC):
     """A site we can search, list chapters on, and pull page images from."""
 
     name: str
+    # Whether a refresh may link series here by title without being asked.
+    auto_link: bool = True
     manual_search_limit: int = 20
     # Fallbacks support standalone source instances. Registry settings are
     # task-local, even though the adapter objects themselves are singletons.

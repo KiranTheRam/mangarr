@@ -477,6 +477,29 @@ class KavitaTestOut(BaseModel):
     libraries: list[KavitaLibraryOut]
 
 
+class SuwayomiTestIn(BaseModel):
+    url: str
+    auth: str = "none"
+    username: str = ""
+    password: str = ""
+
+
+class SuwayomiSourceOut(BaseModel):
+    id: str
+    name: str
+    lang: str = ""
+    nsfw: bool = False
+    # the built-in Mangarr source for the same site, if there is one
+    built_in: str = ""
+
+
+class SuwayomiTestOut(BaseModel):
+    ok: bool
+    version: str
+    warning: str = ""
+    sources: list[SuwayomiSourceOut]
+
+
 class SystemStatus(BaseModel):
     version: str
     series_count: int

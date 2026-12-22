@@ -76,7 +76,9 @@ from ..models import (
     SeriesStatus,
 )
 from ..sources import health, registry
-from ..sources.base import DirectSource, SourceChapter, SourceVolume, is_volume_release, list_releases
+from ..sources.base import (
+    DirectSource, SourceChapter, SourceVolume, background_check, is_volume_release, list_releases,
+)
 from ..titles import (
     alternate_titles,
     compute_title_variants,
@@ -360,7 +362,7 @@ async def link_sources(
     known_titles = metadata_titles(series)
     wanted = {key for title in titles if (key := source_title_key(title))}
     for src in registry.enabled_direct_sources(values):
-        if src.name in linked:
+        if src.name in linked or not getattr(src, "auto_link", True):
             continue
         backoff_key = (series.id, src.name)
         if respect_backoff and time.monotonic() < _link_retry_at.get(backoff_key, 0.0):
@@ -432,7 +434,7 @@ def _unconfirmed_volume(series: Series, volume: int | None, source: str) -> bool
     """A community label beyond a paused/closed series' published run may
     mean 'next volume'. Leave the chapter available independently."""
     return (
-        source in {"mangadex", "mangaupdates", "disk-inferred"}
+        (source in {"mangadex", "mangaupdates", "disk-inferred"} or source.startswith("suwayomi:"))
         and series.status in (SeriesStatus.HIATUS, SeriesStatus.FINISHED, SeriesStatus.CANCELLED)
         and bool(series.total_volumes) and volume is not None
         and volume > series.total_volumes
@@ -1116,7 +1118,7 @@ def enqueue_volume(
     if prefer:
         for ch in series.chapters:
             if (not confirmed_volume(ch, book.number) or not ch.downloaded or not ch.file_path
-                    or ch.file_source not in registry.DIRECT_SOURCES or not ch.monitored):
+                    or not registry.is_direct_source(ch.file_source) or not ch.monitored):
                 continue
             try:
                 originals[str(ch.id)] = [ch.number, ch.file_path, list(archive_version(Path(ch.file_path).lstat()))]
@@ -1362,13 +1364,13 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
     values = await registry.apply_settings(session)
     series = await _load_series(session, dl.series_id) if dl.series_id else None
     chapter = await session.get(Chapter, dl.chapter_id) if dl.chapter_id else None
-    source = registry.DIRECT_SOURCES.get(source_name)
+    source = registry.configured_direct_sources(values).get(source_name)
     if series is None or chapter is None or chapter.excluded or source is None:
         dl.status = DownloadStatus.FAILED
         dl.error = "series/chapter/source no longer exists or chapter is excluded"
         await session.commit()
         return
-    if values.get(f"source_{source_name}_enabled") != "true":
+    if not registry.is_source_enabled(values, source_name):
         dl.status = DownloadStatus.FAILED
         dl.error = f"{SOURCE_DISABLED}; enable it before retrying"
         await session.commit()
@@ -1845,7 +1847,7 @@ async def _install_direct_volume(
             Download.status.in_(ACTIVE_DOWNLOAD_STATUSES),
         )))
         candidates = [ch for ch in overlaps if ch.id not in busy and ch.monitored
-                      and ch.file_source in registry.DIRECT_SOURCES and str(ch.id) in originals]
+                      and registry.is_direct_source(ch.file_source) and str(ch.id) in originals]
         if candidates:
             moves = await run_file_work(
                 volume_recovery.plan_recycling, staged, dest, candidates, originals,
@@ -1901,7 +1903,7 @@ async def _install_direct_download(
     replaced_source = chapter.file_source
     discard_replaced = bool(
         replaced and replaced != str(dest)
-        and replaced_source in registry.DIRECT_SOURCES
+        and registry.is_direct_source(replaced_source)
     )
     replaced_version = None
     if discard_replaced:
@@ -2364,8 +2366,7 @@ async def _claim_duplicate_fallback(
         .execution_options(synchronize_session=False)
     )
     if result.rowcount == 1:
-        enabled = await settings_service.get(session, f"source_{link.source_name}_enabled")
-        if enabled == "true":
+        if registry.is_source_enabled(await settings_service.get_all(session), link.source_name):
             return True
     await session.rollback()
     return False
@@ -2441,7 +2442,8 @@ async def grab_missing_chapters(
     upgrades = {
         number: chapter
         for number, chapter in upgrade_candidates(
-            series, series.chapters, source_order, registry.DIRECT_SOURCES,
+            series, series.chapters, source_order,
+            {c.file_source for c in series.chapters if registry.is_direct_source(c.file_source)},
             skip_ids=active_chapters,
         ).items()
         if number not in excluded
@@ -2808,8 +2810,12 @@ async def expire_recycled_chapters() -> None:
 
 async def monitor_all() -> TaskReport:
     """Refresh monitored series and grab missing monitored chapters."""
-    with collect_source_errors() as source_errors:
-        report = await _monitor_pass()
+    token = background_check.set(True)
+    try:
+        with collect_source_errors() as source_errors:
+            report = await _monitor_pass()
+    finally:
+        background_check.reset(token)
     if source_errors:
         report.outcome = "warning"
         report.detail += f". Errors from {', '.join(sorted(source_errors))}"

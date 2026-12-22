@@ -92,6 +92,14 @@ DEFAULTS: dict[str, str] = {
     # including signing, discovery, metadata, manifests, and image bytes.
     **{f"source_{name}_proxy_mode": "inherit" for name in SOURCE_PROXY_NAMES},
     **{f"source_{name}_proxy_url": "" for name in SOURCE_PROXY_NAMES},
+    # Suwayomi-Server: extension sources the user picked from it, as JSON
+    # [{"id", "name", "enabled", "auto_link"}]. Each acts as its own source
+    # named suwayomi:<id> (see sources/suwayomi.py).
+    "suwayomi_url": "",
+    "suwayomi_auth": "none",
+    "suwayomi_username": "",
+    "suwayomi_password": "",
+    "suwayomi_sources": "[]",
     # Jobs
     "monitor_interval_minutes": "60",
     # Finished series whose monitored chapters are all on disk: "keep"
@@ -122,7 +130,7 @@ DEFAULTS: dict[str, str] = {
 
 SECRET_KEYS = {
     "mangadex_client_secret", "mangadex_password", "qbittorrent_password",
-    "webhook_secret", "kavita_api_key", "download_proxy_url",
+    "webhook_secret", "kavita_api_key", "download_proxy_url", "suwayomi_password",
     *{f"source_{name}_proxy_url" for name in SOURCE_PROXY_NAMES},
 }
 
@@ -230,6 +238,9 @@ def validate(values: dict[str, str]) -> None:
         )
 
     from .kavita import validate_settings as validate_kavita
+    from .sources.suwayomi import validate_settings as validate_suwayomi
+
+    validate_suwayomi(values)
 
     validate_kavita(values)
 

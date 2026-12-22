@@ -4,6 +4,7 @@ credentials, priority order)."""
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import settings_service
+from . import suwayomi
 from .base import DirectSource, TorrentIndexer
 from .routing import SOURCE_PROXY_NAMES, SourceRoute, set_routes
 from .asura import source as asura_source
@@ -76,18 +77,43 @@ async def apply_settings(session: AsyncSession) -> dict[str, str]:
     return values
 
 
+def configured_direct_sources(values: dict[str, str]) -> dict[str, DirectSource]:
+    """Every direct source that exists under these settings, enabled or not:
+    the built-in ones, then the user's Suwayomi sources."""
+    return {
+        **DIRECT_SOURCES,
+        **{src.name: src for src in suwayomi.configured_sources(values, enabled_only=False)},
+    }
+
+
+def is_direct_source(name: str | None) -> bool:
+    """Whether files from this source were fetched by Mangarr itself. Also true
+    for a Suwayomi source that has since been removed from the settings."""
+    return bool(name) and (name in DIRECT_SOURCES or suwayomi.is_suwayomi(name))
+
+
+def serves_chapters(name: str) -> bool:
+    """False for metadata-only sources such as VIZ, which are never grabbed from."""
+    return name in settings_service.CONTENT_SOURCE_NAMES or suwayomi.is_suwayomi(name)
+
+
+def _enabled(values: dict[str, str]) -> dict[str, DirectSource]:
+    return {
+        **{name: src for name, src in DIRECT_SOURCES.items()
+           if values.get(f"source_{name}_enabled") == "true"},
+        **{src.name: src for src in suwayomi.configured_sources(values)},
+    }
+
+
+def is_source_enabled(values: dict[str, str], name: str) -> bool:
+    return name in _enabled(values)
+
+
 def enabled_direct_sources(values: dict[str, str]) -> list[DirectSource]:
-    order = [s.strip() for s in values["source_priority"].split(",") if s.strip()]
-    sources = [
-        DIRECT_SOURCES[name]
-        for name in order
-        if name in DIRECT_SOURCES and values.get(f"source_{name}_enabled") == "true"
-    ]
-    # include any enabled source missing from the priority string
-    for name, src in DIRECT_SOURCES.items():
-        if src not in sources and values.get(f"source_{name}_enabled") == "true":
-            sources.append(src)
-    return sources
+    enabled = _enabled(values)
+    order = dict.fromkeys(s.strip() for s in values["source_priority"].split(",") if s.strip())
+    # then any enabled source missing from the priority string
+    return [enabled[name] for name in [*order, *(n for n in enabled if n not in order)] if name in enabled]
 
 
 def series_direct_sources(values: dict[str, str], series) -> list[DirectSource]:

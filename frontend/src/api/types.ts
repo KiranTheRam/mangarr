@@ -15,6 +15,13 @@ export interface KavitaTestResult {
   libraries: KavitaLibrary[];
 }
 
+export interface SuwayomiTestResult {
+  ok: boolean;
+  version: string;
+  warning: string;
+  sources: { id: string; name: string; lang: string; nsfw: boolean; built_in: string }[];
+}
+
 export interface SourceLink {
   id: number;
   source_name: string;

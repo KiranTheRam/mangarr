@@ -287,8 +287,8 @@ async def _grab_volume(session: AsyncSession, body: GrabIn, values: dict[str, st
     if (not body.series_id or not body.source_name or not body.external_id
             or not body.covered_chapter_ids or body.chapter_id is not None or body.magnet):
         raise HTTPException(422, "Select a complete volume result from release search")
-    src = registry.DIRECT_SOURCES.get(body.source_name)
-    if src is None or values.get(f"source_{src.name}_enabled") != "true":
+    src = registry.configured_direct_sources(values).get(body.source_name)
+    if src is None or not registry.is_source_enabled(values, src.name):
         raise HTTPException(409, "Volume source is unavailable")
     async with series_lock(body.series_id):
         series = await _load_series(session, body.series_id)
