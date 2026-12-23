@@ -430,3 +430,15 @@ def test_a_release_search_lists_each_copy_once():
 def test_version_checks():
     assert suwayomi.version_warning("v2.4.2366") and not suwayomi.version_warning("v2.4.2373")
     assert suwayomi.parse_version("v2.3.2243") < suwayomi.MIN_VERSION
+
+
+@pytest.mark.parametrize("headers, error, message", [
+    ({"WWW-Authenticate": "Basic"}, suwayomi.SuwayomiAuthError, "rejected the login"),
+    ({}, suwayomi.SuwayomiError, "check its URL"),
+])
+async def test_a_rejected_basic_login_is_not_mistaken_for_a_wrong_address(headers, error, message):
+    # v2.4.2373 answers both with 404
+    with respx.mock:
+        respx.post(f"{URL}/api/graphql").mock(return_value=httpx.Response(404, text="Not Found", headers=headers))
+        with pytest.raises(error, match=message):
+            await SuwayomiClient(Connection(URL, "basic", "u", "wrong")).list_sources()

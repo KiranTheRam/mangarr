@@ -166,6 +166,11 @@ def built_in_twin(name: str) -> str:
     return _BUILT_IN.get(re.sub(r"[^a-z0-9]", "", name.lower()), "")
 
 
+def _login_rejected(response: httpx.Response) -> bool:
+    # basic authentication answers 404 with a challenge instead of 401
+    return response.status_code == 401 or "www-authenticate" in response.headers
+
+
 class SuwayomiClient:
     """GraphQL and page requests to one server. Redirects are refused, so
     credentials only ever go to the configured address."""
@@ -209,7 +214,7 @@ class SuwayomiClient:
         except httpx.HTTPError:
             raise SuwayomiUnavailable("Cannot reach Suwayomi",
                                       "is unavailable: Suwayomi could not be reached") from None
-        if response.status_code == 401:
+        if _login_rejected(response):
             return {"unauthorized": True}
         if response.status_code >= 500:
             raise SuwayomiUnavailable(f"Suwayomi answered with HTTP {response.status_code}")
@@ -260,10 +265,10 @@ class SuwayomiClient:
         headers = await self._headers()
         auth = self._basic()
         response = await client.get(url, headers=headers, auth=auth, follow_redirects=False)
-        if response.status_code == 401 and headers:
+        if _login_rejected(response) and headers:
             headers = await self._headers(rejected=headers["Authorization"].removeprefix("Bearer "))
             response = await client.get(url, headers=headers, auth=auth, follow_redirects=False)
-        if response.status_code == 401:
+        if _login_rejected(response):
             raise SuwayomiAuthError("Suwayomi rejected the login")
         response.raise_for_status()
         return response.content
