@@ -84,6 +84,8 @@ from ..sources.base import (
 from ..titles import (
     alternate_titles,
     compute_title_variants,
+    weak_synopsis_match,
+    incompatible_story,
     is_other_edition,
     metadata_title_queries,
     metadata_titles,
@@ -287,6 +289,7 @@ async def refresh_series_metadata(session: AsyncSession, series: Series) -> None
         name for found in (meta, mu_meta) if found is not None for name in found.authors
     )) or series.authors or ""
     if mu_meta is not None:
+        series.mangaupdates_author_ids = mu_meta.mangaupdates_author_ids
         # progress data: MangaUpdates wins whenever it knows more
         if mu_meta.status != "unknown":
             series.status = SeriesStatus(mu_meta.status)
@@ -364,29 +367,69 @@ _link_retry_at: dict[tuple[int, str], float] = {}
 MAX_AUTHOR_CHECKS = 3  # per search; each one makes the source load a page
 
 
+class _MetadataUnavailable(Exception):
+    """A failed verification should not put the download source on cooldown."""
+
+
 async def _match_candidates(
     src: DirectSource, series: Series, candidates: list[SourceSeries], titles: list[str],
-    query: str, refused: set[str],
-) -> tuple[SourceSeries | None, bool]:
-    """The search result that is this series, and whether that is certain.
-    Results by other authors are added to `refused`."""
+    query: str, refused: set[str], best_known: dict[tuple[str, bool], bool],
+) -> SourceSeries | None:
+    """Prefer verified authors over uncredited matches, even on the same page."""
+    uncredited = []
+    known = metadata_titles(series)
     for _ in range(MAX_AUTHOR_CHECKS):
         candidates = [c for c in candidates if c.external_id not in refused]
         match = closest_match(candidates, titles)
-        # fall back to the top result only when its title plausibly IS this
-        # series (spacing variants etc.)
         if match is None and candidates and plausible_title_match(candidates[0].title, query):
             match = candidates[0]
-        if match is None or not getattr(src, "checks_authors", False):
-            return match, True
-        details = await src.get_series_details(match.external_id)
-        same = same_author((series.authors or "").split("\n"), details.authors if details else "")
-        if same is not False:
-            return match, bool(same)
+        if match is None:
+            break
+        refused.add(match.external_id)
+        details = match
+        check = getattr(src, "checks_authors", False)
+        if check and series.authors is not None and not match.authors:
+            details = await src.get_series_details(match.external_id) or match
+        # A search card can truncate the very suffix that distinguishes a
+        # side story. Recheck the full title before trusting the creator.
+        if match.title.rstrip().endswith(("...", "…")) and details.title:
+            if not any(
+                plausible_title_match(details.title, title)
+                or source_title_key(details.title) == source_title_key(title)
+                for title in known
+            ):
+                continue
+        if incompatible_story(known, match.title, details.description):
+            continue
+        if not check or series.authors is None:
+            return match
+        same = same_author(series.authors.splitlines(), details.authors)
+        if same:
+            return match
+        if same is None:
+            uncredited.append((match, weak_synopsis_match(match.title, series.description, details.description)))
+            continue
+        # Only mismatches need the more expensive author-profile requests.
+        try:
+            for author_id in (series.mangaupdates_author_ids or [])[:6]:
+                if same_author(await mangaupdates.author_names(author_id), details.authors):
+                    return match
+        except Exception as exc:
+            raise _MetadataUnavailable from exc
         log.info("Not linking %r to %s:%s: it is by %r",
                  series.title, src.name, match.external_id, details.authors)
-        refused.add(match.external_id)
-    return None, True
+    for match, unique in uncredited:
+        key = (source_title_key(match.title), unique)
+        if key not in best_known:
+            try:
+                best_known[key] = await mangaupdates.is_best_known(
+                    match.title, series.mangaupdates_id, require_unique=unique,
+                )
+            except Exception as exc:
+                raise _MetadataUnavailable from exc
+        if best_known[key]:
+            return match
+    return None
 
 
 async def link_sources(
@@ -405,11 +448,12 @@ async def link_sources(
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
     known_titles = metadata_titles(series)
-    best_known: dict[str, bool] = {}
+    best_known: dict[tuple[str, bool], bool] = {}
     for src in registry.enabled_direct_sources(values):
         if src.name in linked or not getattr(src, "auto_link", True):
             continue
-        if getattr(src, "checks_authors", False) and series.authors is None:
+        if (getattr(src, "checks_authors", False) and series.authors is None
+                and (series.mangaupdates_id or series.anilist_id)):
             continue  # until the metadata has been read
         backoff_key = (series.id, src.name)
         if respect_backoff and time.monotonic() < _link_retry_at.get(backoff_key, 0.0):
@@ -427,7 +471,11 @@ async def link_sources(
             try:
                 candidates = await src.search_series(query)
                 candidates = [c for c in candidates if not is_other_edition(c.title, known_titles)]
-                match, certain = await _match_candidates(src, series, candidates, titles, query, refused)
+                match = await _match_candidates(src, series, candidates, titles, query, refused, best_known)
+            except _MetadataUnavailable as exc:
+                failure = exc.__cause__
+                log.warning("could not verify %r on %s: %s", series.title, src.name, failure)
+                break
             except Exception as exc:
                 log.warning("source %s search failed for %r: %s", src.name, query, exc)
                 _note_source_failure(src.name, exc)
@@ -435,21 +483,6 @@ async def link_sources(
                 break
             searched = True
             health.record_success(src.name)
-            if match and not certain:
-                key = source_title_key(match.title)
-                try:
-                    if key not in best_known:
-                        best_known[key] = await mangaupdates.is_best_known(match.title, series.mangaupdates_id)
-                except Exception as exc:
-                    # not the source's fault, so it is not put on hold
-                    log.warning("could not verify %r on %s: %s", series.title, src.name, exc)
-                    match, failure = None, exc
-                    break
-                if not best_known[key]:
-                    log.info("Not linking %r to %s:%s: it names no author and a better known series has this title",
-                             series.title, src.name, match.external_id)
-                    refused.add(match.external_id)
-                    match = None
             if match:
                 break
         if failure is not None:

@@ -194,6 +194,7 @@ async def create_series(
         banner_url=meta.banner_url,
         genres=",".join(meta.genres),
         authors="\n".join(meta.authors),
+        mangaupdates_author_ids=meta.mangaupdates_author_ids,
         total_chapters=meta.total_chapters,
         total_volumes=meta.total_volumes,
         monitored=opts.monitored,

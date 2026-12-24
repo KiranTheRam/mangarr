@@ -90,6 +90,7 @@ def _decode_title(data: bytes) -> dict:
     return {
         "titleId": _integer(data, 1),
         "name": _text(data, 2),
+        "author": _text(data, 3),
         "language": _integer(data, 7),
     }
 

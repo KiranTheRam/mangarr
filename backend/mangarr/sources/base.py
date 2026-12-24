@@ -113,8 +113,9 @@ class DirectSource(ABC):
     name: str
     # Whether a refresh may link series here by title without being asked.
     auto_link: bool = True
-    # Whether get_series_details names the authors, to check a link by title.
-    checks_authors: bool = False
+    # Search results or series details may credit creators. Uncredited
+    # candidates still need to pass the shared title ambiguity check.
+    checks_authors: bool = True
     manual_search_limit: int = 20
     # Fallbacks support standalone source instances. Registry settings are
     # task-local, even though the adapter objects themselves are singletons.

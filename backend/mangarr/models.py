@@ -76,6 +76,7 @@ class Series(Base):
     # writers and artists, newline-separated; NULL = metadata not read since
     # this column was added
     authors: Mapped[str | None] = mapped_column(Text, nullable=True)
+    mangaupdates_author_ids: Mapped[list[int] | None] = mapped_column(JSON, nullable=True)
     total_chapters: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_volumes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     monitored: Mapped[bool] = mapped_column(Boolean, default=True)

@@ -90,7 +90,7 @@ async def test_search_returns_comics_with_alt_titles_and_skips_novels():
             json={
                 "hits": [
                     {"document": {"id": "RxJM9", "title": "Omniscient Reader", "medium": "Comic",
-                                  "englishTitle": "Omniscient Reader's Viewpoint",
+                                  "authors": ["Sing", "Song"], "englishTitle": "Omniscient Reader's Viewpoint",
                                   "otherNames": ["전지적 독자 시점", "ORV", "Omniscient Reader"]}},
                     {"document": {"id": "xD_v", "title": "Omniscient Reader's Viewpoint", "medium": "Novel"}},
                     {"document": {"id": "gone", "title": "Hidden", "medium": "Comic", "hidden": True}},
@@ -102,6 +102,7 @@ async def test_search_returns_comics_with_alt_titles_and_skips_novels():
     results = await source.search_series("omniscient reader")
 
     assert [(r.external_id, r.title) for r in results] == [("RxJM9", "Omniscient Reader")]
+    assert results[0].authors == "Sing\nSong"
     assert results[0].alt_titles == ["Omniscient Reader's Viewpoint", "전지적 독자 시점", "ORV"]
     assert results[0].url == f"{SITE_URL}/manga/RxJM9"
     assert route.calls.last.request.url.params["q"] == "omniscient reader"

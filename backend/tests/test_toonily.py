@@ -273,6 +273,7 @@ async def test_ranker_fallback_requires_a_full_title_match(apostrophe):
 async def test_search_can_link_published_aliases_without_matching_unrelated_korean_titles(monkeypatch):
     search_page("TBATE", "tbate", card(TBATE, "The Beginning After the End"))
     details = respx.get(f"{BASE_URL}/serie/{TBATE}/").respond(200, text="""
+      <div class="author-content"><a>TurtleMe</a></div>
       <div class="post-title">
         <h1>The Beginning After the End <span class="manga-title-badges top">TOP</span></h1>
       </div>
@@ -284,6 +285,7 @@ async def test_search_can_link_published_aliases_without_matching_unrelated_kore
     async with httpx.AsyncClient() as client:
         source = ToonilySource(client)
         hits = await source.search_series("TBATE")
+        assert hits[0].authors == "TurtleMe"
         assert hits[0].alt_titles == ["끝이 아닌 시작", "TBATE"]
         assert (await source.get_series_details(TBATE)).title == "The Beginning After the End"
         monkeypatch.setattr(registry, "enabled_direct_sources", lambda _: [source])

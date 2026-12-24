@@ -158,6 +158,7 @@ class WebtoonsSource(DirectSource):
                     source_name=self.name,
                     external_id=title_no,
                     title=title_el.get_text(strip=True),
+                    authors="\n".join(el.get_text(" ", strip=True) for el in card.select(".author")),
                     url=urljoin(SITE_URL, href),
                 )
             )

@@ -44,6 +44,13 @@ def same_author(ours: Iterable[str], theirs: str) -> bool | None:
     present = set(listed)
     # neighbours joined, for "Chu-Gong" and "ADACHI Toka"
     joined = present | {a + b for a, b in zip(listed, listed[1:])}
+    # Korean syllable-initial ㄹ can be romanized r or l. Only accept that
+    # variation on the last syllable of a complete three-part name.
+    for words in names:
+        if len(words) == 3 and re.fullmatch("[rl][a-z]+", words[2]):
+            variant = ("r" if words[2][0] == "l" else "l") + words[2][1:]
+            if {words[0], words[1], variant} <= present:
+                return True
     return any(
         set(words) <= present or (len("".join(words)) >= 5 and "".join(words) in joined)
         for words in names

@@ -638,11 +638,17 @@ A site that fails its first check stays off until a later check succeeds, or
 until you switch it on yourself. Sites are checked when you add them and when you
 ask, not on a schedule.
 
-**Auto-link** is on for new sites. It compares the title, and then the authors the
-site names with those on MangaUpdates or AniList. If the site names none, it links
-only the best known series of that title. Anything else is left for you to link under
-**Edit sources** on the series page. It can still pick a side story by the same
-author that shares the title, so give its links a look. You can switch it off per site.
+**Auto-link** is on for new sites. Both built-in sources and Suwayomi sites
+compare credited authors and artists with MangaUpdates or AniList. When the
+names differ, Mangarr checks alternate names on MangaUpdates. Refresh older
+series to pick up the author IDs used for this check.
+
+For listings without credits, Mangarr checks which series with that title has
+the most votes on MangaUpdates. It can leave a shared one-word title unlinked
+when the plot summaries disagree. It also checks for four-panel spin-offs,
+conflicting subtitles and side stories hidden by shortened search results.
+These checks apply to new links. Review or correct existing links under
+**Edit sources** on the series page. You can disable auto-link per Suwayomi site.
 
 ### Advanced: Suwayomi
 

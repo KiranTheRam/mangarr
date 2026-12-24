@@ -126,6 +126,8 @@ class AtsumaruSource(DirectSource):
                     external_id=manga_id,
                     title=title,
                     alt_titles=list(dict.fromkeys(alt_titles)),
+                    authors="\n".join(name for name in doc.get("authors") or [] if isinstance(name, str)),
+                    description=doc.get("synopsis") or "",
                     url=f"{SITE_URL}/manga/{manga_id}",
                 )
             )

@@ -388,3 +388,48 @@ def pick_title(
         return provider_title
     variant = (variants.get(preference) or "").strip()
     return variant or provider_title
+
+
+_FOUR_PANEL = re.compile(r"\b(?:4[ -]?(?:koma|panel)|yonkoma|four[ -]panel)\b", re.I)
+
+
+def incompatible_story(titles: list[str], title: str, description: str) -> bool:
+    """A shared creator or alias does not establish that two stories are the same."""
+    four_panel = any(_FOUR_PANEL.search(t) for t in titles)
+    if _FOUR_PANEL.search(title):
+        return not four_panel
+    if four_panel and not _FOUR_PANEL.search(description[:250]):
+        return True
+    # Some associated titles are individual stories collected with a series.
+    # If multiple names confirm the same subtitle, reject an unrelated title
+    # with a different subtitle, even when it occurs among those aliases.
+    if not titles or ":" not in titles[0] or ":" not in title:
+        return False
+    subtitle = normalize_title(titles[0].split(":", 1)[1])
+    if len(subtitle.split()) < 2 or not any(
+        subtitle in normalize_title(alias) for alias in titles[1:]
+    ):
+        return False
+    return set(normalize_title(titles[0]).split()).isdisjoint(normalize_title(title).split())
+
+
+def weak_synopsis_match(title: str, ours: str, theirs: str) -> bool:
+    """A single word is a weak identifier. If substantial opening plot
+    summaries share no distinctive terms, require an unambiguous title.
+    Limit the text to avoid publisher notes and lists of related titles."""
+    if len(normalize_title(title).split()) != 1:
+        return False
+
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"[a-z]{5,}", (text or "")[:300].casefold())) - {
+            "their", "there", "about", "after", "which", "these", "those", "where",
+            "story", "series", "manga", "other", "would", "first", "while", "world",
+        }
+
+    left, right = words(ours), words(theirs)
+    if min(len(left), len(right)) < 7 or left & right:
+        return False
+    # A provider can list several publishers' blurbs in a single field.
+    # A verbatim sentence from a later blurb also corroborates the match.
+    opening = normalize_title(theirs).split()[:10]
+    return " ".join(opening) not in normalize_title(ours)

@@ -22,6 +22,7 @@ SEARCH = f"""
 SERIES = f"""
 <div class="manga-detail">
   <div class="manga-detail-top"><p class="title">Kingdom</p><img src="{COVER}"></div>
+  <div class="detail-info"><p>Author(s): <a>Hara Yasuhisa</a></p></div>
   <div class="manga-summary">A series summary.</div>
   <div class="manga-chapters"><dl><dd class="chlist">
     <a href="//m.fanfox.net{READER_PATH}1.html">Ch 393.1 Bonus <span>Jun 29, 2014</span></a>
@@ -73,6 +74,7 @@ async def test_public_search_details_and_chapters():
             ("kingdom", "Kingdom", COVER)
         ]
         details = await source.get_series_details("kingdom")
+        assert details.authors == "Hara Yasuhisa"
         assert details.title == "Kingdom"
         assert details.description == "A series summary."
         assert details.cover_url == COVER

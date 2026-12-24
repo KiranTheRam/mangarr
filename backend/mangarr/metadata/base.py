@@ -18,6 +18,7 @@ class SeriesMetadata:
     authors: list[str] = field(default_factory=list)  # writers and artists
     total_chapters: int | None = None
     total_volumes: int | None = None
+    mangaupdates_author_ids: list[int] = field(default_factory=list)
 
 
 class MetadataProvider(ABC):

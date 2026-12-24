@@ -86,7 +86,7 @@ class Site:
 async def link(db, monkeypatch, site, *, best_known=True, authors="NOUDA Tatsuki", **fields):
     asked = []
 
-    async def is_best_known(title, series_id):
+    async def is_best_known(title, series_id, *, require_unique=False):
         asked.append((title, series_id))
         if isinstance(best_known, Exception):
             raise best_known
@@ -212,3 +212,99 @@ async def test_a_refresh_stores_the_authors(db, monkeypatch, mu_authors, before,
     await db.commit()
     await tasks.refresh_series_metadata(db, series)
     assert series.authors == after
+
+
+async def test_verified_author_wins_over_an_uncredited_result(db, monkeypatch):
+    site = Site(("unknown", "Orange", ""), ("ours", "Orange", "Tatsuki Nouda"))
+    assert await link(db, monkeypatch, site) == (["ours"], [])
+
+
+@pytest.mark.parametrize("ours, profile, alias, credit", [
+    ("Seong Sang Yeong", "Sung San-Young", "Sangyoung Seong", "Sung San-Young"),
+    ("Seong Sang Yeong", "Sung San-Young", "Sangyoung Seong", "Seong, Sangyoung, Sangah"),
+    ("NISHIO Ishin", "NISIO Isin", "Nisioisin", "NisiOisiN"),
+    ("DUBU (REDICE STUDIO)", "JANG Seong-rak", "Jang Sung-rak", "Jang Sung-Lak"),
+    ("NAKATANI Nio", "Nakatani", "Lileba", "Nakatani"),
+])
+async def test_profile_aliases_are_lazy_and_cached(db, monkeypatch, ours, profile, alias, credit):
+    provider = MangaUpdatesProvider()
+    monkeypatch.setattr(tasks, "mangaupdates", provider)
+    meta = provider._to_metadata({"series_id": 1, "authors": [
+        {"name": ours, "author_id": 12}, {"name": ours, "author_id": 12}, {"name": "Anonymous"},
+    ]})
+    assert meta.mangaupdates_author_ids == [12]
+    with respx.mock:
+        route = respx.get(f"{API_URL}/authors/12").respond(json={
+            "name": profile, "associated": [{"name": alias}, {"name": None}],
+        })
+        site = Site(("first", "Orange", "Someone Else"), ("ours", "Orange", credit))
+        assert await link(db, monkeypatch, site, authors=ours,
+                          mangaupdates_author_ids=meta.mangaupdates_author_ids) == (["ours"], [])
+        assert route.call_count == 1
+
+
+async def test_author_lookup_failure_is_not_a_source_failure(db, monkeypatch):
+    monkeypatch.setattr(tasks, "mangaupdates", MangaUpdatesProvider())
+    with respx.mock:
+        respx.get(f"{API_URL}/authors/7").respond(500)
+        site = Site(("a", "Orange", "Someone Else"))
+        assert await link(db, monkeypatch, site, mangaupdates_author_ids=[7]) == ([], [])
+    assert not tasks._source_cooling_down(site.name)
+
+
+async def test_four_panel_spin_off_needs_its_own_listing(db, monkeypatch):
+    site = Site(("main", "Orange", "NOUDA Tatsuki"), ("comic", "Orange 4-koma", "NOUDA Tatsuki"))
+    assert await link(db, monkeypatch, site, alt_titles="Orange 4-koma") == (["comic"], [])
+
+
+async def test_short_search_card_does_not_hide_a_side_story(db, monkeypatch):
+    site = Site(("a", "Saint Seiya - The Lost Canva...", "KURUMADA Masami"))
+
+    async def full_title(_):
+        return SourceSeries(site.name, "a", "Saint Seiya - The Lost Canvas - Meiou Shinwa Gaiden",
+                            authors="KURUMADA Masami")
+
+    site.get_series_details = full_title
+    assert await link(db, monkeypatch, site, provider_title="Saint Seiya - The Lost Canvas",
+                      authors="KURUMADA Masami") == ([], [])
+
+
+async def test_collected_story_is_not_the_series_even_when_listed_as_an_alias(db, monkeypatch):
+    site = Site(("story", "Deku & Bakugo: Rising", "Akiyama Yoco"))
+    assert await link(db, monkeypatch, site, authors="AKIYAMA Yoco",
+                      provider_title="Boku no Hero Academia: Team Up Mission",
+                      alt_titles="My Hero Academia: Team-Up Missions\nDeku & Bakugo: Rising") == ([], [])
+
+
+async def test_popularity_cannot_override_unrelated_plots(db, monkeypatch):
+    site = Site(("a", "Rainbow", ""))
+    async def details(_):
+        return SourceSeries(site.name, "a", "Rainbow", description=(
+            "Two teenagers remember a beautiful summer of friendship, sweetness and mints."))
+    site.get_series_details = details
+    monkeypatch.setattr(registry, "enabled_direct_sources", lambda values: [site])
+    series = Series(title="Rainbow", authors="ABE George", mangaupdates_id=1, source_links=[],
+                    description="Minors convicted of assault arrive at a correctional facility under brutal guards.")
+    db.add(series)
+    await db.commit()
+    with respx.mock:
+        respx.post(f"{API_URL}/series/search").respond(json={"results": [
+            record(1, "Rainbow", 232), record(2, "Caihong", 0, "Rainbow"),
+        ]})
+        await tasks.link_sources(db, series, {})
+    assert not series.source_links
+
+
+async def test_builtin_uses_search_credits_without_extra_details_request(db, monkeypatch):
+    from mangarr.sources.mangadex import API_URL as DEX, MangaDexSource
+
+    with respx.mock:
+        route = respx.get(f"{DEX}/manga").respond(json={"data": [
+            {"id": id, "attributes": {"title": {"en": "Orange"}}, "relationships": [
+                {"type": "cover_art", "attributes": {"name": "Tatsuki Nouda"}},
+                {"type": "artist", "attributes": {"name": name}},
+                {"type": "author"},
+            ]} for id, name in [("wrong", "Takano Ichigo"), ("ours", "Tatsuki Nouda")]
+        ]})
+        assert await link(db, monkeypatch, MangaDexSource()) == (["ours"], [])
+        assert route.calls.last.request.url.params.get_list("includes[]") == ["author", "artist"]

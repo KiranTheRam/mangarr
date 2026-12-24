@@ -135,6 +135,17 @@ class MangaFireSource(DirectSource):
             )
         return results
 
+    async def get_series_details(self, external_id: str) -> SourceSeries:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", external_id):
+            raise ValueError("Invalid MangaFire series ID")
+        item = (await self._get(f"/titles/{external_id}")).get("data") or {}
+        authors = [
+            name for key in ("authors", "artists") for credit in item.get(key) or []
+            if isinstance(credit, dict) and (name := credit.get("name"))
+        ]
+        return SourceSeries(self.name, external_id, item.get("title") or "",
+                            authors="\n".join(dict.fromkeys(authors)))
+
     async def list_chapters(self, external_id: str) -> list[SourceChapter]:
         items: list[dict] = []
         page = 1
