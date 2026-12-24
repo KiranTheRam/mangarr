@@ -2828,6 +2828,7 @@ async def monitor_all() -> TaskReport:
             report = await _monitor_pass()
     finally:
         background_check.reset(token)
+    source_errors -= health.not_started()
     if source_errors:
         report.outcome = "warning"
         report.detail += f". Errors from {', '.join(sorted(source_errors))}"

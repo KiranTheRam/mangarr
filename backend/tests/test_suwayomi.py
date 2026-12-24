@@ -14,9 +14,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from mangarr import settings_service
 from mangarr.api import search as search_api
 from mangarr.api import settings as settings_api
+from mangarr.api import suwayomi as suwayomi_api
 from mangarr.jobs import tasks
 from mangarr.models import Base, Chapter, Series, SeriesSourceLink
-from mangarr.schemas import SuwayomiTestIn
+from mangarr.schemas import SuwayomiConnectionIn
 from mangarr.sources import health, registry, suwayomi
 from mangarr.sources.base import background_check
 from mangarr.sources.suwayomi import Connection, SuwayomiClient, SuwayomiSource, parse_chapter_name
@@ -68,6 +69,7 @@ class Server:
         ):
             return self.error("x", "Unauthorized")
         for operation, answer in {
+            "xtensionStores {": lambda: {"extensionStores": {"nodes": []}, "extensions": {"nodes": []}},
             "aboutServer": lambda: {"aboutServer": {"name": "Suwayomi-Server", "version": "v2.4.2373"}},
             "sources {": lambda: {"sources": {"nodes": [
                 {"id": "0", "name": "Local source", "displayName": "Local source", "lang": "localsourcelang"},
@@ -354,7 +356,7 @@ def test_disabled_or_unconfigured_sources_are_never_grabbed_from():
 
 
 @pytest.mark.parametrize("change", [
-    {"suwayomi_url": "ftp://x"}, {"suwayomi_url": "http://u:p@host"}, {"suwayomi_url": ""},
+    {"suwayomi_url": "ftp://x"}, {"suwayomi_url": "http://u:p@host"},
     {"suwayomi_auth": "simple"}, {"suwayomi_sources": "{}"},
     {"suwayomi_sources": '[{"id":"0","name":"Local"}]'}, {"suwayomi_sources": '[{"id":"a,b","name":"x"}]'},
     {"suwayomi_sources": '[{"id":"1","name":"x"},{"id":"1","name":"y"}]'},
@@ -395,34 +397,39 @@ def with_session(work):
     return go
 
 
-def test_connection_test_lists_sources_and_flags_built_in_twins():
-    out = run(Server(), with_session(
-        lambda s: settings_api.suwayomi_test(SuwayomiTestIn(url=URL), s)))
-    assert out.version == "v2.4.2373" and out.warning == ""
-    assert [(s.id, s.built_in, s.nsfw) for s in out.sources] == [("42", "", False), ("7", "weebcentral", True)]
+def connect(session, **changes):
+    return suwayomi_api.set_connection(SuwayomiConnectionIn(**{"url": URL, **changes}), session)
 
 
-def test_connection_test_checks_the_login():
-    with pytest.raises(HTTPException) as caught:
-        run(Server(auth="ui_login"), with_session(lambda s: settings_api.suwayomi_test(
-            SuwayomiTestIn(url=URL, auth="ui_login", username="ram", password="wrong"), s)))
-    assert caught.value.status_code == 400
+@pytest.mark.parametrize("auth, answers, message", [
+    ("ui_login", "wrong", "rejected the username or password"), ("none", "right", "rejected the login"),
+])
+def test_a_connection_that_fails_is_not_saved(auth, answers, message):
+    async def work(session):
+        with pytest.raises(HTTPException, match=message) as caught:
+            await connect(session, auth=auth, username="ram", password=answers)
+        assert caught.value.status_code == 400
+        assert (await settings_service.get_all(session))["suwayomi_url"] == ""
+
+    run(Server(auth="ui_login"), with_session(work))
 
 
 def test_the_saved_password_stays_masked_and_bound_to_its_server():
     async def work(session):
-        saved = await settings_api.update_settings({
-            "suwayomi_url": URL, "suwayomi_auth": "basic", "suwayomi_username": "ram",
-            "suwayomi_password": "right"}, session)
-        assert saved["suwayomi_password"] == settings_api.MASK
+        login = {"auth": "basic", "username": "ram", "password": settings_api.MASK}
+        assert (await connect(session, **{**login, "password": "right"})).get("state") == "ready"
+        assert (await settings_api.get_settings(session))["suwayomi_password"] == settings_api.MASK
+        assert (await connect(session, **login))["state"] == "ready"
         with pytest.raises(HTTPException) as caught:
-            await settings_api.suwayomi_test(SuwayomiTestIn(
-                url="http://elsewhere", auth="basic", username="ram", password=settings_api.MASK), session)
+            await connect(session, **login, url="http://elsewhere")
         assert caught.value.status_code == 422
-        with pytest.raises(HTTPException):
-            await settings_api.update_settings({"suwayomi_url": "http://elsewhere"}, session)
+        # nor can the settings form send it elsewhere
+        assert (await settings_api.update_settings({"suwayomi_url": "http://elsewhere"}, session))["suwayomi_url"] == URL
+        # going back to the default address forgets the login as well
+        await connect(session, url="")
+        assert (await settings_service.get_all(session))["suwayomi_password"] == ""
 
-    asyncio.run(with_session(work)())
+    run(Server(auth="basic"), with_session(work))
 
 
 def test_a_release_search_lists_each_copy_once():

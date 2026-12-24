@@ -13,11 +13,9 @@ from ..schemas import (
     ProwlarrImportIn,
     ProwlarrIndexerOut,
     QbtTestIn,
-    SuwayomiSourceOut,
-    SuwayomiTestIn,
-    SuwayomiTestOut,
     WebhookTestIn,
 )
+from ..sources import suwayomi
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -55,14 +53,24 @@ async def get_settings(session: AsyncSession = Depends(get_session)) -> dict[str
 async def update_settings(
     body: dict[str, str], session: AsyncSession = Depends(get_session)
 ) -> dict[str, str]:
+    """Save settings; keys left out keep their value. Keys of Suwayomi and
+    Prowlarr are ignored here: those have their own endpoints."""
+    async with settings_service.editing():
+        return await _update_settings(body, session)
+
+
+async def _update_settings(body: dict[str, str], session: AsyncSession) -> dict[str, str]:
     # ignore masked secrets that the user did not change
-    to_save = {k: v for k, v in body.items() if v != MASK}
+    to_save = {k: v for k, v in body.items()
+               if v != MASK and k not in settings_service.MANAGED_KEYS}
     try:
         current = await settings_service.get_all(session)
         if "torznab_indexers" in to_save:
             from ..sources.torznab import restore_keys
 
             to_save["torznab_indexers"] = restore_keys(to_save["torznab_indexers"], current["torznab_indexers"])
+        if "source_priority" in to_save:
+            to_save["source_priority"] = suwayomi.merge_priority(to_save["source_priority"], current)
         merged = {**current, **to_save}
         for key, fields in SECRET_DESTINATIONS.items():
             if current.get(key) and key not in to_save:
@@ -123,40 +131,6 @@ async def kavita_test(body: KavitaTestIn, session: AsyncSession = Depends(get_se
         libraries=[
             KavitaLibraryOut(id=lib.id, name=lib.name, folders=lib.folders)
             for lib in libraries
-        ],
-    )
-
-
-@router.post("/suwayomi/test", response_model=SuwayomiTestOut)
-async def suwayomi_test(body: SuwayomiTestIn, session: AsyncSession = Depends(get_session)):
-    """Verify the connection and return the sources installed in Suwayomi, so
-    the settings page can offer them as Mangarr sources."""
-    from ..sources import suwayomi
-
-    password = body.password
-    if password == MASK:
-        password = retained_secret(await settings_service.get_all(session), "suwayomi_password", {
-            "suwayomi_url": body.url, "suwayomi_username": body.username,
-        })
-    try:
-        suwayomi.validate_url(body.url)
-        if body.auth not in suwayomi.AUTH_MODES:
-            raise ValueError("Unknown Suwayomi login type")
-        client = suwayomi.SuwayomiClient(
-            suwayomi.Connection(body.url, body.auth, body.username, password))
-        version = await client.server_version()
-        found = await client.list_sources()
-    except (suwayomi.SuwayomiError, ValueError) as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return SuwayomiTestOut(
-        ok=True, version=version, warning=suwayomi.version_warning(version),
-        sources=[
-            SuwayomiSourceOut(
-                id=str(s["id"]), name=str(s.get("displayName") or s.get("name") or s["id"]),
-                lang=str(s.get("lang") or ""), nsfw=s.get("contentWarning") == "NSFW",
-                built_in=suwayomi.built_in_twin(str(s.get("name") or "")),
-            )
-            for s in found
         ],
     )
 

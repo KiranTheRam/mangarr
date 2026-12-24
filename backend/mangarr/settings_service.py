@@ -1,5 +1,8 @@
 """Runtime-editable settings stored in the Settings table."""
 
+import asyncio
+from weakref import WeakKeyDictionary
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -128,6 +131,11 @@ DEFAULTS: dict[str, str] = {
     "kavita_library_map": "",
 }
 
+# Saved at once by their own endpoints (api/suwayomi.py and api/prowlarr.py),
+# so PUT /settings leaves them alone. A settings form is submitted whole, and
+# one opened earlier would undo what was connected, added or removed since.
+MANAGED_KEYS = frozenset(key for key in DEFAULTS if key.startswith(("suwayomi_", "prowlarr_")))
+
 SECRET_KEYS = {
     "mangadex_client_secret", "mangadex_password", "qbittorrent_password",
     "webhook_secret", "kavita_api_key", "download_proxy_url", "suwayomi_password",
@@ -245,8 +253,20 @@ def validate(values: dict[str, str]) -> None:
     validate_kavita(values)
 
 
+_locks: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def editing() -> asyncio.Lock:
+    """Hold this while changing a setting based on its saved value, such as
+    one entry of a JSON list, so that two changes at once are both kept."""
+    return _locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+
+
 async def get_all(session: AsyncSession) -> dict[str, str]:
-    rows = (await session.execute(select(Setting))).scalars().all()
+    # rows this session read before may have been changed by another one
+    rows = (await session.scalars(
+        select(Setting).execution_options(populate_existing=True)
+    )).all()
     values = dict(DEFAULTS)
     values.update({r.key: r.value for r in rows if r.key in DEFAULTS})
     return values

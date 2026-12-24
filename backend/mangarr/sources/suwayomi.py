@@ -31,6 +31,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .. import USER_AGENT
+from ..config import config
 from ..util import RateLimiter
 from .base import DirectSource, SourceChapter, SourceSeries, background_check, is_volume_release
 
@@ -46,6 +47,7 @@ SAFE_VERSION = (2, 4, 2373)
 # its stored list for this long; anything the user starts asks the site.
 BACKGROUND_REFRESH_SECONDS = 6 * 3600
 GRAPHQL_TIMEOUT = 60.0
+CONNECT_TIMEOUT = 5.0
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 ABOUT = "query { aboutServer { name version } }"
@@ -55,6 +57,11 @@ LOGIN = """mutation ($username: String!, $password: String!) {
 }"""
 SEARCH = """mutation ($source: LongString!, $query: String) {
   fetchSourceManga(input: { source: $source, type: SEARCH, query: $query, page: 1 }) {
+    mangas { title url realUrl }
+  }
+}"""
+POPULAR = """mutation ($source: LongString!) {
+  fetchSourceManga(input: { source: $source, type: POPULAR, page: 1 }) {
     mangas { title url realUrl }
   }
 }"""
@@ -113,6 +120,19 @@ class SuwayomiUnavailable(SuwayomiError, ConnectionError):
     """Worth trying again soon (see util.is_transient_error)."""
 
 
+class SuwayomiDown(SuwayomiUnavailable):
+    """The server itself does not answer, so no source behind it can."""
+
+    public_reason = "is unavailable: Suwayomi could not be reached"
+
+
+class SuwayomiNotStarted(SuwayomiDown):
+    """Nothing answers at the default address: the optional container was not
+    started. The user may have chosen that, so it is no failure to report."""
+
+    not_a_failure = True
+
+
 _HTTP_STATUS = re.compile(r"\bHTTP(?: error)?\s*:?\s*(\d{3})\b", re.I)
 _TIMEOUT = re.compile(r"time[d ]*\s*out|timeout|unable to resolve host|failed to connect|connection reset", re.I)
 
@@ -152,6 +172,8 @@ class Connection:
     auth: str = "none"
     username: str = ""
     password: str = field(default="", repr=False)
+    # The address from the environment instead of one the user saved.
+    default: bool = False
 
 
 def parse_version(text: str) -> tuple[int, int, int] | None:
@@ -216,18 +238,18 @@ class SuwayomiClient:
     async def _post(self, query: str, variables: dict, headers: dict[str, str]) -> dict:
         try:
             async with httpx.AsyncClient(
-                timeout=GRAPHQL_TIMEOUT, trust_env=False, follow_redirects=False,
+                timeout=httpx.Timeout(GRAPHQL_TIMEOUT, connect=CONNECT_TIMEOUT), trust_env=False, follow_redirects=False,
                 headers={"User-Agent": USER_AGENT}, auth=self._basic(),
             ) as client:
                 response = await client.post(
                     f"{self.base}/api/graphql", json={"query": query, "variables": variables},
                     headers=headers,
                 )
-        except httpx.TimeoutException:
+        except (httpx.ReadTimeout, httpx.WriteTimeout):
             raise SuwayomiUnavailable("Suwayomi timed out", "timed out in Suwayomi") from None
         except httpx.HTTPError:
-            raise SuwayomiUnavailable("Cannot reach Suwayomi",
-                                      "is unavailable: Suwayomi could not be reached") from None
+            kind = SuwayomiNotStarted if self.connection.default else SuwayomiDown
+            raise kind("Cannot reach Suwayomi") from None
         if _login_rejected(response):
             return {"unauthorized": True}
         if response.status_code >= 500:
@@ -409,8 +431,14 @@ class SuwayomiSource(DirectSource):
         self.image_limiter = _image_limiter(source_id)
 
     async def search_series(self, query: str) -> list[SourceSeries]:
+        return await self._listed(SEARCH, query=query)
+
+    async def popular_series(self) -> list[SourceSeries]:
+        return await self._listed(POPULAR)
+
+    async def _listed(self, document: str, **variables) -> list[SourceSeries]:
         await self._limiter.acquire()
-        data = await self.client.query(SEARCH, source=self.source_id, query=query)
+        data = await self.client.query(document, source=self.source_id, **variables)
         mangas = (data.get("fetchSourceManga") or {}).get("mangas") or []
         return [
             SourceSeries(self.name, str(m["url"]), _text(m["title"]), url=_web_url(m))
@@ -582,12 +610,11 @@ def validate_sources(value: str) -> list[dict]:
 
 
 def validate_settings(values: dict[str, str]) -> None:
-    entries = validate_sources(values.get("suwayomi_sources", "[]"))
-    url = values.get("suwayomi_url", "")
-    if url:
+    # Sources without an address are fine: they are simply not used until
+    # Suwayomi is connected again.
+    validate_sources(values.get("suwayomi_sources", "[]"))
+    if url := values.get("suwayomi_url", ""):
         validate_url(url)
-    elif any(item.get("enabled") for item in entries):
-        raise ValueError("Enter the Suwayomi URL before enabling its sources")
     if values.get("suwayomi_auth", "none") not in AUTH_MODES:
         raise ValueError("Suwayomi login must be one of " + ", ".join(AUTH_MODES))
 
@@ -602,11 +629,32 @@ def _client(connection: Connection) -> SuwayomiClient:
     return SuwayomiClient(connection)
 
 
-def client_for(values: dict[str, str]) -> SuwayomiClient:
-    return _client(Connection(
-        values["suwayomi_url"], values["suwayomi_auth"],
-        values["suwayomi_username"], values["suwayomi_password"],
-    ))
+def client_for(values: dict[str, str]) -> SuwayomiClient | None:
+    """The saved connection, else the default address from the environment."""
+    if values.get("suwayomi_url"):
+        return _client(Connection(
+            values["suwayomi_url"], values["suwayomi_auth"],
+            values["suwayomi_username"], values["suwayomi_password"],
+        ))
+    if config.suwayomi_url:
+        return _client(Connection(config.suwayomi_url, default=True))
+    return None
+
+
+def merge_priority(order: str, values: dict[str, str]) -> str:
+    """A source order from the settings form, brought up to date: the form may
+    have been opened before Suwayomi sources were added or removed. Drops the
+    removed ones and keeps those it doesn't mention at their saved place."""
+    known = labels(values)
+    names = [name.strip() for name in order.split(",") if name.strip()]
+    names = [name for name in names if name in known or not is_suwayomi(name)]
+    place = 0
+    for name in values.get("source_priority", "").split(","):
+        if name in known and name not in names:
+            names.insert(place, name)
+        if name in names:
+            place = names.index(name) + 1
+    return ",".join(names)
 
 
 def labels(values: dict[str, str]) -> dict[str, str]:
@@ -621,9 +669,9 @@ def _source(client: SuwayomiClient, source_id: str, label: str, auto_link: bool)
 
 
 def configured_sources(values: dict[str, str], *, enabled_only: bool = True) -> list[SuwayomiSource]:
-    if not values.get("suwayomi_url"):
-        return []
     client = client_for(values)
+    if client is None:
+        return []
     return [
         _source(client, e["id"], e["name"], e.get("auto_link", False))
         for e in validate_sources(values.get("suwayomi_sources", "[]"))

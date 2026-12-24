@@ -489,27 +489,101 @@ class KavitaTestOut(BaseModel):
     libraries: list[KavitaLibraryOut]
 
 
-class SuwayomiTestIn(BaseModel):
-    url: str
+class SuwayomiConnectionIn(BaseModel):
+    url: str  # empty for the default address
     auth: str = "none"
     username: str = ""
     password: str = ""
 
 
+class SuwayomiStoreIn(BaseModel):
+    url: str
+
+
+class SuwayomiAddIn(BaseModel):
+    pkg: str
+    language: str = ""  # empty for the configured one
+    source_ids: list[str] = []
+
+
+class SuwayomiSwitchIn(BaseModel):
+    enabled: bool | None = None
+    auto_link: bool | None = None
+
+
+class SuwayomiUpdateIn(BaseModel):
+    pkg: str = ""  # empty for every extension in use
+
+
+class SuwayomiStoreOut(BaseModel):
+    name: str
+    url: str
+
+
+class SuwayomiCheckOut(BaseModel):
+    result: Literal["works", "cloudflare", "broken", "unreachable"]
+    detail: str = ""
+    at: datetime
+
+
+class SuwayomiSiteOut(BaseModel):
+    id: str
+    name: str
+    enabled: bool
+    auto_link: bool
+    pkg: str
+    adult: bool
+    # the built-in Mangarr source for the same site, if there is one
+    built_in: str
+    check: SuwayomiCheckOut | None
+    checking: bool
+    missing: bool  # its extension is not installed any more
+    update: bool
+    obsolete: bool  # its store stopped offering the extension
+    languages: int  # how many sites its extension has
+
+
+class SuwayomiOut(BaseModel):
+    # what to do next: start it, fix the connection, or nothing
+    state: Literal["missing", "not_started", "unreachable", "login", "unusable", "ready"]
+    message: str
+    version: str
+    warning: str
+    saved_address: bool
+    default_address: bool
+    language: str
+    stores: list[SuwayomiStoreOut]
+    sites: list[SuwayomiSiteOut]
+
+
+class SuwayomiExtensionOut(BaseModel):
+    pkg: str
+    name: str
+    lang: str
+    adult: bool
+    built_in: str
+    added: bool
+
+
+class SuwayomiExtensionsOut(BaseModel):
+    items: list[SuwayomiExtensionOut]
+    total: int
+    hidden_adult: int
+    page: int
+    pages: int
+    languages: list[str]
+
+
 class SuwayomiSourceOut(BaseModel):
     id: str
     name: str
-    lang: str = ""
-    nsfw: bool = False
-    # the built-in Mangarr source for the same site, if there is one
-    built_in: str = ""
+    lang: str
+    added: bool = False
 
 
-class SuwayomiTestOut(BaseModel):
-    ok: bool
-    version: str
-    warning: str = ""
-    sources: list[SuwayomiSourceOut]
+class SuwayomiAddOut(BaseModel):
+    choices: list[SuwayomiSourceOut]
+    overview: SuwayomiOut
 
 
 class SystemStatus(BaseModel):
