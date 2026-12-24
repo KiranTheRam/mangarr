@@ -42,7 +42,7 @@ log = logging.getLogger(__name__)
 # title tells those apart.
 AUTO_LINK_NEW_SITES = False
 
-PAGE_SIZE = 20
+PAGE_SIZE = 10
 # How long the stores' lists are reused before Suwayomi asks for them again.
 CATALOG_SECONDS = 3600
 CATALOG_WAIT_SECONDS = 8
@@ -215,7 +215,8 @@ async def find_extensions(
                if e.get("isInstalled") or (e.get("storeIndexUrl") in stores and not e.get("isObsolete"))]
     wanted = _squeezed(query)
     matching = [e for e in offered
-                if wanted in _squeezed(str(e["name"])) and (not language or e["lang"] in (language, "all"))]
+                if wanted in _squeezed(str(e["name"]))
+                and (not language or e["lang"] == "all" or _is_language(str(e["lang"]), language))]
     shown = [e for e in matching if adult or e.get("contentWarning") != "NSFW"]
     shown.sort(key=lambda e: (not _squeezed(str(e["name"])).startswith(wanted), str(e["name"]).casefold()))
     pages = max(1, -(-len(shown) // PAGE_SIZE))
@@ -263,16 +264,22 @@ def _choices(extension: dict) -> list[dict]:
             for s in _nodes(extension, "source")]
 
 
+def _is_language(code: str, wanted: str) -> bool:
+    """Extensions say "pt-BR" or just "pt" for what MangaDex calls "pt-br"."""
+    (language, _, region), (wanted, _, wanted_region) = (c.casefold().partition("-") for c in (code, wanted))
+    return language == wanted and (region == wanted_region or not region or not wanted_region)
+
+
 def _pick(offered: list[dict], language: str) -> list[dict]:
     """The sources to add when the user did not name any."""
     if len(offered) == 1:
         return offered
     for matches in (
-        lambda lang: lang == language.casefold(),
+        lambda lang: lang.casefold() == language.casefold(),
         lambda lang: lang == "all",
-        lambda lang: lang.partition("-")[0] == language.casefold().partition("-")[0],
+        lambda lang: _is_language(lang, language),
     ):
-        if picked := [s for s in offered if matches(s["lang"].casefold())]:
+        if picked := [s for s in offered if matches(s["lang"])]:
             return picked
     return []
 

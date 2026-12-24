@@ -1536,6 +1536,9 @@ h4.link-text:hover {
 ul.priority-list {
   list-style: none;
 }
+.priority-list + .section-hint {
+  margin-top: 10px;
+}
 .site-row {
   flex-wrap: wrap;
 }
@@ -1545,7 +1548,7 @@ ul.priority-list {
   margin: 4px 0;
 }
 .site-text {
-  flex: 1 1 260px;
+  flex: 1 1 160px;
   min-width: 0;
 }
 .site-text .priority-hint {

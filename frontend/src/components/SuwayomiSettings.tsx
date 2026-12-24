@@ -290,8 +290,10 @@ function AddSites({ overview }: { overview: Suwayomi }) {
     void queryClient.invalidateQueries({ queryKey: ["suwayomi-extensions"] });
   }, [depends, queryClient]);
 
-  // a language no extension has would leave the list empty without a reason
-  const languages = data ? [...new Set([...data.languages, search.language])].filter(Boolean) : [];
+  // the chosen language stays in the list even if no extension has it; MangaDex
+  // and extensions write some codes differently (pt-br, pt-BR)
+  const languages = (data?.languages ?? []).filter((code) => code.toLowerCase() !== search.language.toLowerCase());
+  if (search.language) languages.unshift(search.language);
   return <>
     <h4>Add a site</h4>
     <div className="site-search">

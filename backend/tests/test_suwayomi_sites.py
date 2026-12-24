@@ -285,18 +285,28 @@ async def test_extensions_are_filtered_and_paged_on_the_server(db, server):
         return await api.find_extensions(**{"query": "", "language": "", "page": 1, "adult": False, **changes}, session=db)
 
     out = await find()
-    assert (len(out["items"]), out["total"], out["pages"], out["hidden_adult"]) == (20, 48, 3, 1)
+    assert (len(out["items"]), out["total"], out["pages"], out["hidden_adult"]) == (10, 48, 5, 1)
     assert out["languages"] == ["en", "fr"]
     assert "Old store" not in str(await find(query="old store"))  # its store was removed
     out = await find(query="manga pill")
     assert [(e["name"], e["added"]) for e in out["items"]] == [("MangaPill", False)]
     assert (await find(query="weeb"))["items"][0]["built_in"] == "weebcentral"
     out = await find(language="fr", page=99)
-    assert out["page"] == out["pages"] == 2
+    assert out["page"] == out["pages"] == 3
     assert "Many Languages" in str(await find(language="fr", query="many"))
     assert (await find(query="grown"))["hidden_adult"] == 1
     assert (await find(query="grown", adult=True))["items"][0]["adult"]
     assert server.asked.count("fetch") == 1  # the stores are not asked every time
+
+
+@pytest.mark.parametrize("wanted, found", [
+    ("pt-br", ["pt", "pt-BR"]), ("pt", ["pt", "pt-BR"]), ("zh-hans", ["zh", "zh-Hans"]), ("p", []),
+])
+async def test_language_codes_of_different_sites_are_matched(db, server, wanted, found):
+    server.extensions = {f"ext.{lang}": extension(f"ext.{lang}", lang, lang)
+                         for lang in ("pt", "pt-BR", "zh", "zh-Hans", "zh-Hant")}
+    out = await api.find_extensions(query="", language=wanted, page=1, adult=False, session=db)
+    assert [e["lang"] for e in out["items"]] == found
 
 
 async def test_a_store_that_is_down_does_not_hide_the_extensions(db, server):
@@ -372,6 +382,7 @@ MANY = [("1", "en"), ("2", "fr"), ("3", "pt-BR"), ("4", "en")]
     (MANY, "", ["1", "4"], 0),                      # the configured language
     (MANY, "fr", ["2"], 0),
     (MANY, "pt", ["3"], 0),
+    (MANY, "pt-br", ["3"], 0),                      # as MangaDex writes it
     (MANY, "de", [], 4),                            # nothing fits: the user picks
     ([("9", "all"), ("2", "fr")], "en", ["9"], 0),  # one source for every language
     ([("2", "fr")], "en", ["2"], 0),                # there is nothing to pick
