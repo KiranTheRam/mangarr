@@ -140,6 +140,14 @@ _TIMEOUT = re.compile(r"time[d ]*\s*out|timeout|unable to resolve host|failed to
 def _extension_error(message: str) -> SuwayomiError:
     if "cloudflare" in message.lower():
         return SuwayomiBlocked("the site is blocked by Cloudflare")
+    # Expose only fixed diagnostics. The full extension message can contain
+    # sensitive URLs and request data.
+    if "android.content.res.Resources.getConfiguration()" in message:
+        return SuwayomiError("Android resources unavailable",
+                             "needs Android resources unavailable in Suwayomi. Check for server and extension updates")
+    if "couldn't read the site's key" in message.lower():
+        return SuwayomiError("extension could not read site key",
+                             "could not read the site key in Suwayomi. Retry later or check for extension updates")
     status = _HTTP_STATUS.search(message)
     if status:
         code = int(status[1])

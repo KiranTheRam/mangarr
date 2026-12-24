@@ -471,3 +471,14 @@ async def test_a_rejected_basic_login_is_not_mistaken_for_a_wrong_address(header
         respx.post(f"{URL}/api/graphql").mock(return_value=httpx.Response(404, text="Not Found", headers=headers))
         with pytest.raises(error, match=message):
             await SuwayomiClient(Connection(URL, "basic", "u", "wrong")).list_sources()
+
+
+@pytest.mark.parametrize("message,reason", [
+    ('Cannot invoke "android.content.res.Resources.getConfiguration()"', "Android resources"),
+    ("Couldn't read the site's key, try again later", "site key"),
+])
+def test_extension_failure_reports_fixed_diagnostic_without_urls(message, reason):
+    exc = suwayomi._extension_error(message + " https://private.invalid/signed")
+    assert reason in health.describe(exc)
+    assert "private" not in health.describe(exc)
+    assert "private" not in str(exc)
