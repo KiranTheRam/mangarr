@@ -655,10 +655,11 @@ saved API URL requires re-entering its key.
 If you use Prowlarr, **Import from Prowlarr** in the same section fills these in
 for you: enter its address and API key, load its torrent indexers, and add the
 ones you want. This is a one-time copy, so load them again after adding indexers
-in Prowlarr. Each gets the category it offers: comics (`7030`), or books (`7000`)
-when it has no comics category. Prowlarr returns nothing, without an error, for a
-category an indexer lacks; Nyaa needs `7000` there. Mangarr also searches Nyaa
-itself, so importing it as well is usually unnecessary.
+in Prowlarr. Each gets books (`7000`), which includes comics, or comics (`7030`)
+if that is all it offers. Many indexers file manga under books but outside
+comics, so `7030` alone can miss most of it. If an indexer returns too many
+novels, change its category to `7030`. Mangarr also searches Nyaa itself, so
+importing it as well is usually unnecessary.
 
 Enable and configure qBittorrent to include torrent releases in **Search
 Releases**. Nyaa and direct sources keep their existing controls. Results show

@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { HistoryItem, QueueItem, ScheduledTask } from "../api/types";
 import { EmptyState, ErrorNotice, Spinner, statusPill, Toolbar } from "../components/common";
-import { sourceLabel } from "../sources";
+import { nameSources, sourceLabel } from "../sources";
 
 /** Removing an active torrent deletes its partial data, so that needs a warning.
  *  Failed torrents and direct downloads lose nothing. */
@@ -127,7 +127,7 @@ function Queue() {
                   : item.title || item.series_title}
                 {item.status === "failed" && item.error && (
                   <div style={{ color: "var(--danger)", fontSize: "0.85em", marginTop: 2 }}>
-                    {item.error}
+                    {nameSources(item.error)}
                   </div>
                 )}
               </td>
@@ -213,7 +213,7 @@ function History() {
                 ? <Link to={`/series/${ev.series_id}`}>{ev.series_title}</Link>
                 : ev.series_title}
             </td>
-            <td className="cell-detail" style={{ color: "var(--text-dim)", wordBreak: "break-all" }}>{ev.detail}</td>
+            <td className="cell-detail" style={{ color: "var(--text-dim)", wordBreak: "break-all" }}>{nameSources(ev.detail)}</td>
             <td className="cell-source">{sourceLabel(ev.source_name)}</td>
             <td className="cell-date" style={{ color: "var(--text-dim)" }}>
               {new Date(ev.created_at).toLocaleString()}
@@ -285,7 +285,7 @@ function Jobs() {
                 <td className="cell-last">
                   {status && <span className={`pill ${statusPill[status] ?? "gray"}`}>{status}</span>}{" "}
                   {time ? new Date(time).toLocaleString() : "No checks yet"}
-                  {task.detail && <div className="schedule-note">{task.detail}</div>}
+                  {task.detail && <div className="schedule-note">{nameSources(task.detail)}</div>}
                 </td>
                 <td className="cell-next">
                   <span className="schedule-label">Next: </span>

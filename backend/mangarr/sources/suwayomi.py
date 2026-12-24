@@ -58,6 +58,11 @@ SEARCH = """mutation ($source: LongString!, $query: String) {
     mangas { title url realUrl }
   }
 }"""
+FETCH_MANGA = """mutation ($manga: Int!) {
+  fetchMangaAndChapters(input: { id: $manga, fetchManga: true, fetchChapters: false }) {
+    manga { title realUrl description }
+  }
+}"""
 FIND_MANGA = """query ($source: LongString!, $url: String!) {
   mangas(condition: { sourceId: $source, url: $url }) { nodes { id chaptersLastFetchedAt } }
 }"""
@@ -399,9 +404,21 @@ class SuwayomiSource(DirectSource):
         data = await self.client.query(SEARCH, source=self.source_id, query=query)
         mangas = (data.get("fetchSourceManga") or {}).get("mangas") or []
         return [
-            SourceSeries(self.name, str(m["url"]), str(m["title"]).strip(), url=_web_url(m))
-            for m in mangas if m.get("url") and str(m.get("title") or "").strip()
+            SourceSeries(self.name, str(m["url"]), _text(m["title"]), url=_web_url(m))
+            for m in mangas if m.get("url") and _text(m.get("title"))
         ]
+
+    async def get_series_details(self, external_id: str) -> SourceSeries:
+        """The series' page and description, which search results lack. Covers
+        are left out: Suwayomi serves them only to clients that log in."""
+        manga = await self._manga(external_id)
+        await self._limiter.acquire()
+        data = await self.client.query(FETCH_MANGA, manga=manga["id"])
+        found = (data.get("fetchMangaAndChapters") or {}).get("manga") or {}
+        return SourceSeries(
+            self.name, external_id, _text(found.get("title")), url=_web_url(found),
+            description=_text(found.get("description")),
+        )
 
     async def _manga(self, url: str) -> dict:
         nodes = ((await self.client.query(FIND_MANGA, source=self.source_id, url=url))
@@ -427,7 +444,7 @@ class SuwayomiSource(DirectSource):
     def _chapters(self, manga_url: str, items: Sequence[dict]) -> list[SourceChapter]:
         parsed = []
         for item in items:
-            name = str(item.get("name") or "").strip()
+            name = _text(item.get("name"))
             info = parse_chapter_name(name, _reported_number(item))
             if info is not None and item.get("url"):
                 parsed.append((info, item))
@@ -449,7 +466,7 @@ class SuwayomiSource(DirectSource):
             SourceChapter(
                 self.name, _encode_id(manga_url, str(item["url"])), info.number,
                 volume=info.volume, title=info.title, url=_web_url(item),
-                group=str(item.get("scanlator") or "").strip(),
+                group=_text(item.get("scanlator")),
             )
             for info, item in parsed if (info.season or 1) not in restarted
         ]
@@ -469,7 +486,7 @@ class SuwayomiSource(DirectSource):
             raise SuwayomiError(f"{self.label} no longer lists this chapter")
         chapter = nodes[0]
         if number is not None:
-            info = parse_chapter_name(str(chapter.get("name") or "").strip(), _reported_number(chapter))
+            info = parse_chapter_name(_text(chapter.get("name")), _reported_number(chapter))
             # a one-shot is numbered by its series, not by the source
             if info is None or (info.number != number and (info.number, number) != (0.0, 1.0)):
                 raise ValueError(f"{self.label} renumbered this chapter after it was selected")
@@ -498,6 +515,14 @@ class SuwayomiSource(DirectSource):
         if not nodes or nodes[0].get("url") != url.chapter_url or nodes[0].get("sourceOrder") != url.position:
             raise SuwayomiUnavailable("Suwayomi's chapter list changed during the download")
         return content
+
+
+# Some sites pad names with characters that take no space, or send only those.
+_INVISIBLE_ENDS = re.compile(r"^[\s\u200b-\u200f\u2060\ufeff]+|[\s\u200b-\u200f\u2060\ufeff]+$")
+
+
+def _text(value) -> str:
+    return _INVISIBLE_ENDS.sub("", str(value or ""))
 
 
 def _web_url(item: dict) -> str:

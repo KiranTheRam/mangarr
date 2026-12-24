@@ -76,6 +76,8 @@ class Server:
             ]}},
             "fetchSourceManga": lambda: {"fetchSourceManga": {"mangas": [
                 {"title": "Berserk", "url": "/manga/1/berserk", "realUrl": None}]}},
+            "fetchManga: true": lambda: {"fetchMangaAndChapters": {"manga": {
+                "title": "Berserk", "realUrl": "https://site.example/berserk", "description": "Guts."}}},
             "fetchMangaAndChapters": lambda: {"fetchMangaAndChapters": {"chapters": self.chapters}},
             "fetchChapterPages": lambda: {"fetchChapterPages": {
                 "pages": [f"/api/v1/manga/8/chapter/{self.find(v['chapter'])['sourceOrder']}/page/{i}" for i in (0, 1)],
@@ -180,6 +182,20 @@ def test_series_and_chapters_are_identified_by_site_urls():
     assert (found[0].source_name, found[0].external_id) == (NAME, "/manga/1/berserk")
     assert json.loads(chapters[0].external_id) == ["/manga/1/berserk", "/c/5"]
     assert chapters[0].group == "Group"
+
+
+def test_details_tell_two_series_with_one_title_apart():
+    server = Server()
+    details = run(server, lambda: source().get_series_details("/manga/1/berserk"))
+    assert (details.external_id, details.url, details.description) == (
+        "/manga/1/berserk", "https://site.example/berserk", "Guts.")
+    assert "fetchMangaAndChapters" not in server.asked  # the chapter list is not scraped
+
+
+@pytest.mark.parametrize("scanlator, group", [
+    ("\u200b", ""), ("\ufeff Group \u200b", "Group"), ("A\u200dB", "A\u200dB"), (None, "")])
+def test_invisible_characters_are_not_a_group_name(scanlator, group):
+    assert source()._chapters("/m", [chapter(1, "Chapter 1\u200b", 1.0, scanlator=scanlator)])[0].group == group
 
 
 @pytest.mark.parametrize("background, age_hours, scraped", [

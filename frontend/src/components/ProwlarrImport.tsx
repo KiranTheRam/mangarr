@@ -60,7 +60,7 @@ export function ProwlarrImport({ addedUrls, onAdd }: {
                 {addedUrls.includes(indexer.url) ? "Added"
                   : !indexer.enabled ? "Disabled in Prowlarr"
                   : indexer.categories === "" ? "Has no comics or books category"
-                  : indexer.categories === "7030" ? "Comics" : "Books (it has no comics category)"}
+                  : indexer.categories === "7030" ? "Comics" : "Books, including comics"}
               </span>
               {isNew(indexer) && (
                 <button type="button" className="btn sm" aria-label={`Add ${indexer.name}`}

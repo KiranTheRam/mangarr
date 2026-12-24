@@ -6,9 +6,10 @@ import httpx
 from .. import USER_AGENT
 
 # Prowlarr answers a search in a category the indexer lacks with no results
-# and no error, so the category has to be one it offers. Nyaa, for one, lists
-# its manga under Books and has no Comics category.
-CATEGORIES = ("7030", "7000")
+# and no error, so the category has to be one it offers. Books comes first
+# because it includes Comics: indexers that offer both may still file manga
+# elsewhere under Books (Knaben does), where a Comics search never finds it.
+CATEGORIES = ("7000", "7030")
 
 
 class ProwlarrError(RuntimeError):
@@ -16,7 +17,7 @@ class ProwlarrError(RuntimeError):
 
 
 def _category(indexer: dict) -> str:
-    """The narrowest comics or books category offered, or "" if none is."""
+    """The books category if offered, else comics, or "" if neither is."""
     offered = set()
     for category in (indexer.get("capabilities") or {}).get("categories") or []:
         offered.add(str(category.get("id")))

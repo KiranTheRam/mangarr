@@ -36,14 +36,16 @@ async def test_indexers_get_a_category_they_offer():
         indexer(4, "Paused", (7000, [7030]), enable=False),
         indexer(5, "Usenet", (7000, [7030]), protocol="usenet"),
         indexer(6, "No capabilities", capabilities=None),
+        indexer(7, "Comics only", (7030, [])),
     ]))
     assert request.headers["X-Api-Key"] == "key"
     assert [(i["name"], i["url"], i["categories"], i["enabled"]) for i in found] == [
-        ("Comics tracker", f"{URL}/base/1/api", "7030", True),
+        ("Comics tracker", f"{URL}/base/1/api", "7000", True),
         ("Nyaa.si", f"{URL}/base/2/api", "7000", True),
         ("TV only", f"{URL}/base/3/api", "", True),
-        ("Paused", f"{URL}/base/4/api", "7030", False),
+        ("Paused", f"{URL}/base/4/api", "7000", False),
         ("No capabilities", f"{URL}/base/6/api", "", True),
+        ("Comics only", f"{URL}/base/7/api", "7030", True),
     ]
     assert "tracker-secret" not in str(found)
 

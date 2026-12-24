@@ -10,7 +10,8 @@ after(() => server.close());
 const { SourcePriority } = await server.ssrLoadModule("/src/pages/Settings.tsx");
 const { SuwayomiSettings, SuwayomiSourcePicker } =
   await server.ssrLoadModule("/src/components/SuwayomiSettings.tsx");
-const { setSuwayomiLabels, sourceLabel, suwayomiEntries } = await server.ssrLoadModule("/src/sources.ts");
+const { ErrorNotice } = await server.ssrLoadModule("/src/components/common.tsx");
+const { nameSources, setSuwayomiLabels, sourceLabel, suwayomiEntries } = await server.ssrLoadModule("/src/sources.ts");
 const render = (component, props) => renderToStaticMarkup(createElement(
   QueryClientProvider, { client: new QueryClient() }, createElement(component, props)));
 
@@ -71,4 +72,12 @@ test("labels survive a removed source and unreadable settings", () => {
   assert.equal(sourceLabel("suwayomi:42"), "MangaPill (EN) · Suwayomi");
   assert.equal(sourceLabel("suwayomi:9"), "Suwayomi source 9");
   assert.deepEqual(suwayomiEntries("{broken"), []);
+});
+
+test("messages and history name sources instead of showing their ids", () => {
+  setSuwayomiLabels({ "suwayomi:42": "MangaPill (EN)", "suwayomi:-7": "Other" });
+  assert.equal(nameSources("upgrade from suwayomi:42: Berserk"), "upgrade from MangaPill (EN) · Suwayomi: Berserk");
+  assert.equal(nameSources("Errors from suwayomi:-7, suwayomi:9"), "Errors from Other · Suwayomi, Suwayomi source 9");
+  assert.equal(nameSources("GET http://suwayomi:4567/api"), "GET http://suwayomi:4567/api");
+  assert.match(render(ErrorNotice, { error: new Error("suwayomi:42 search failed") }), /MangaPill \(EN\) · Suwayomi search failed/);
 });
