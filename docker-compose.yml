@@ -8,6 +8,8 @@ services:
       # Keep existing environment-managed logins. New installs use browser setup.
       MANGARR_AUTH_USERNAME: ${MANGARR_AUTH_USERNAME:-}
       MANGARR_AUTH_PASSWORD: ${MANGARR_AUTH_PASSWORD:-}
+      # Where to find the optional Suwayomi below; no harm if it is not started.
+      MANGARR_SUWAYOMI_URL: http://suwayomi:4567
       # Optional file ownership and permissions for new files.
       # PUID: "1000"
       # PGID: "1000"
@@ -18,3 +20,29 @@ services:
       # Mangarr can import completed downloads and hardlink them into the library.
       - ./data/media:/media
     restart: unless-stopped
+
+  # Optional: more sites, through the extensions that run in Suwayomi. Start it with
+  #   docker compose --profile suwayomi up -d
+  # and continue in Mangarr under Settings > Suwayomi sites. With
+  # COMPOSE_PROFILES=suwayomi in a .env file, a plain "docker compose up -d"
+  # and "docker compose pull" include it as well.
+  suwayomi:
+    profiles: [suwayomi]
+    image: ghcr.io/suwayomi/suwayomi-server:v2.4.2373
+    container_name: mangarr-suwayomi
+    volumes:
+      - suwayomi:/home/suwayomi/.local/share/Tachidesk
+    restart: unless-stopped
+    # Suwayomi has no login by default, so no port is published and only
+    # Mangarr can reach it. To open its own web page, set a login as well, or
+    # anyone on your network can install extensions. Then enter the address
+    # http://suwayomi:4567 with that login in Mangarr, under Advanced.
+    # environment:
+    #   AUTH_MODE: basic_auth
+    #   AUTH_USERNAME: ${SUWAYOMI_USERNAME:?}
+    #   AUTH_PASSWORD: ${SUWAYOMI_PASSWORD:?}
+    # ports:
+    #   - "4567:4567"
+
+volumes:
+  suwayomi:
