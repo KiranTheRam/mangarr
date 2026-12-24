@@ -324,7 +324,7 @@ async def search_releases(
     if include_torrents and values["qbittorrent_enabled"] == "true":
         async def torrent_releases_for_indexer(indexer) -> list[ReleaseOut]:
             out: list[ReleaseOut] = []
-            torrent_seen: set[str] = set()
+            torrent_seen: set[tuple] = set()
             from ..sources.queries import QueryPlan, search_queries
 
             torrent_queries = [q.strip()] if q and q.strip() else search_queries(
@@ -341,10 +341,9 @@ async def search_releases(
                     log.warning("indexer %s search failed: %s", indexer.name, safe_error_reason(exc))
                     continue
                 for t in torrents[:25]:
-                    key = t.magnet or t.url or t.title
-                    if key in torrent_seen:
+                    if t.identity in torrent_seen:
                         continue
-                    torrent_seen.add(key)
+                    torrent_seen.add(t.identity)
                     out.append(
                         ReleaseOut(
                             kind="torrent",

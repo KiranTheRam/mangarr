@@ -222,7 +222,7 @@ async def create_series(
 
 def start_refreshes(
     series_ids: list[int], grab_missing: bool = False, only_monitored: bool = False,
-    *, force_scan: bool = False,
+    *, force_scan: bool = False, retry_sources: bool = False,
 ) -> None:
     """Link sources and fetch chapters for newly added (or bulk-refreshed)
     series in the background. One series refreshes right away (what the Add
@@ -240,7 +240,7 @@ def start_refreshes(
         for series_id in series_ids:
             await refresh_series_full(
                 series_id, grab_missing=grab_missing, only_monitored=only_monitored,
-                force_scan=force_scan,
+                force_scan=force_scan, retry_sources=retry_sources,
             )
 
     asyncio.get_running_loop().create_task(run())

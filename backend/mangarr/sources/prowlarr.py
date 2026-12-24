@@ -5,24 +5,23 @@ import httpx
 
 from .. import USER_AGENT
 
-# Prowlarr answers a search in a category the indexer lacks with no results
-# and no error, so the category has to be one it offers. Books comes first
-# because it includes Comics: indexers that offer both may still file manga
-# elsewhere under Books (Knaben does), where a Comics search never finds it.
-CATEGORIES = ("7000", "7030")
+# Comics, then books. Indexers that offer both can file manga under either
+# (Knaben does), so both are searched. Prowlarr answers a search in a category
+# the indexer lacks with no results and no error, so it has to be one it offers.
+CATEGORIES = ("7030", "7000")
 
 
 class ProwlarrError(RuntimeError):
     """Safe to show: never includes the API key or Prowlarr's response."""
 
 
-def _category(indexer: dict) -> str:
-    """The books category if offered, else comics, or "" if neither is."""
+def _categories(indexer: dict) -> str:
+    """Which of comics and books the indexer offers, or "" if neither."""
     offered = set()
     for category in (indexer.get("capabilities") or {}).get("categories") or []:
         offered.add(str(category.get("id")))
         offered.update(str(sub.get("id")) for sub in category.get("subCategories") or [])
-    return next((c for c in CATEGORIES if c in offered), "")
+    return ",".join(c for c in CATEGORIES if c in offered)
 
 
 async def list_indexers(url: str, api_key: str) -> list[dict]:
@@ -53,7 +52,7 @@ async def list_indexers(url: str, api_key: str) -> list[dict]:
         return [
             {
                 "name": str(item["name"]), "url": f"{base}/{int(item['id'])}/api",
-                "categories": _category(item), "enabled": bool(item.get("enable", True)),
+                "categories": _categories(item), "enabled": bool(item.get("enable", True)),
             }
             for item in response.json() if item.get("protocol") == "torrent"
         ]

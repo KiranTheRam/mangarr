@@ -102,6 +102,13 @@ class SuwayomiAuthError(SuwayomiError):
     public_reason = "is unavailable: Suwayomi rejected the login"
 
 
+class SuwayomiBlocked(SuwayomiError):
+    """The site sits behind Cloudflare's browser check. Only a change in
+    Suwayomi helps, so trying again soon is pointless."""
+
+    public_reason = "is blocked by Cloudflare and needs FlareSolverr set up in Suwayomi"
+
+
 class SuwayomiUnavailable(SuwayomiError, ConnectionError):
     """Worth trying again soon (see util.is_transient_error)."""
 
@@ -111,6 +118,8 @@ _TIMEOUT = re.compile(r"time[d ]*\s*out|timeout|unable to resolve host|failed to
 
 
 def _extension_error(message: str) -> SuwayomiError:
+    if "cloudflare" in message.lower():
+        return SuwayomiBlocked("the site is blocked by Cloudflare")
     status = _HTTP_STATUS.search(message)
     if status:
         code = int(status[1])

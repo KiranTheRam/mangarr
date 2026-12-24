@@ -173,6 +173,13 @@ def _source_cooling_down(name: str) -> bool:
     return time.monotonic() < _source_retry_at.get(name, 0.0)
 
 
+def end_cooldowns(prefix: str = "") -> None:
+    """Let the next call ask sources again that are cooling down (those whose
+    name starts with `prefix`). One that is still down cools down again."""
+    for name in [name for name in _source_retry_at if name.startswith(prefix)]:
+        del _source_retry_at[name]
+
+
 def _note_source_failure(name: str, exc: BaseException) -> None:
     note_source_error(name)
     health.record_failure(name, exc)
@@ -355,8 +362,8 @@ async def link_sources(
 
     `respect_backoff=True` (the scheduled monitor) skips sources that recently
     yielded no match; user-driven refreshes pass False to always retry. A
-    source that just failed transiently is skipped either way (see
-    SOURCE_COOLDOWN_SECONDS)."""
+    source that just failed transiently is skipped either way, unless the
+    refresh ended its cooldown first (see refresh_series_full)."""
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
     known_titles = metadata_titles(series)
@@ -932,10 +939,15 @@ async def try_acquire_series_lock(series_id: int) -> asyncio.Lock | None:
 
 async def refresh_series_full(
     series_id: int, grab_missing: bool = False, only_monitored: bool = False,
-    *, force_scan: bool = False,
+    *, force_scan: bool = False, retry_sources: bool = False,
 ) -> None:
+    """`retry_sources` is for a refresh the user starts for one series: they
+    expect every source to be asked, even one that failed moments ago. Bulk
+    refreshes leave it off, as they would wait for a dead source every time."""
     REFRESHING.add(series_id)
     lock = await acquire_series_lock(series_id)
+    if retry_sources:
+        end_cooldowns()
     try:
         async with session_scope() as session:
             series = await _load_series(session, series_id)

@@ -86,7 +86,14 @@ class AtsumaruSource(DirectSource):
         response = await rl_request(
             self._client, "GET", f"{SITE_URL}{path}", limiter=_limiter, params=params
         )
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if response.status_code == 403:
+                # The site turns away anything that says it is Mangarr. That is
+                # its choice, so it is reported and not worked around.
+                exc.public_reason = "refuses requests from Mangarr (HTTP 403)"
+            raise
         return response.json()
 
     async def search_series(self, query: str) -> list[SourceSeries]:

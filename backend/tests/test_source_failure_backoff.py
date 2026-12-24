@@ -2,11 +2,16 @@
 left alone for a cooldown instead of being asked again — with its full
 request back-off — for every series in the monitor pass."""
 
+import asyncio
+from contextlib import asynccontextmanager
+
 import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from mangarr import adding
+from mangarr.api import series as series_api
 from mangarr.jobs import tasks
 from mangarr.models import Base, Chapter, Download, RootFolder, Series, SeriesSourceLink
 from mangarr.sources.base import DirectSource, SourceChapter
@@ -336,3 +341,54 @@ async def test_source_failing_after_its_listing_is_not_grabbed_from(
     grabbed = (await db_session.execute(select(Download.source_name))).scalars().all()
     assert grabbed == ["backup"]
     assert primary.list_calls == 1
+
+
+async def test_a_refresh_the_user_starts_asks_a_cooling_source_again(db_session, monkeypatch, clock):
+    source = FailingSource(httpx.ConnectError("connection refused"))
+    _use_source(monkeypatch, source)
+    series = await _make_series(db_session, "First", "a")
+
+    @asynccontextmanager
+    async def scope():
+        yield db_session
+
+    async def no_metadata(*args):
+        pass
+
+    monkeypatch.setattr(tasks, "session_scope", scope)
+    monkeypatch.setattr(tasks, "refresh_series_metadata", no_metadata)
+    await _monitor_pass(db_session, series)  # opens the cooldown
+    assert source.list_calls == 1
+
+    await tasks.refresh_series_full(series.id)  # one of many: obeys it
+    assert source.list_calls == 1
+    await tasks.refresh_series_full(series.id, retry_sources=True)
+    assert source.list_calls == 2  # asked once more, then cooling down again
+    await _monitor_pass(db_session, series)
+    assert source.list_calls == 2
+
+
+async def test_only_a_single_series_refresh_ends_cooldowns(db_session, monkeypatch):
+    started = []
+
+    async def refresh(series_id, **options):
+        started.append((series_id, options.get("retry_sources", False)))
+
+    monkeypatch.setattr(tasks, "refresh_series_full", refresh)
+    monkeypatch.setattr(series_api, "refresh_series_full", refresh)
+    series = await _make_series(db_session, "First")
+    await series_api.refresh_series(series.id, wait=True, session=db_session)
+    adding.start_refreshes([series.id, 99])
+    await asyncio.sleep(0)
+    tasks.REFRESHING.clear()
+    assert started == [(series.id, True), (series.id, False), (99, False)]
+
+
+def test_cooldowns_end_by_name():
+    tasks._source_retry_at.update({"suwayomi:1": 9e9, "suwayomi:2": 9e9, "mangadex": 9e9})
+    try:
+        tasks.end_cooldowns("suwayomi:")
+        assert not tasks._source_cooling_down("suwayomi:1")
+        assert tasks._source_cooling_down("mangadex")
+    finally:
+        tasks._source_retry_at.clear()

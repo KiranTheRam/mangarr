@@ -232,7 +232,7 @@ async def add_series(body: AddSeriesIn, session: AsyncSession = Depends(get_sess
     # link sources + fetch chapters in the background; "search now" adds queue
     # available missing chapters as soon as the library scan and metadata
     # refresh have run, instead of waiting for the next monitor interval.
-    start_refreshes([series.id], grab_missing=body.search_now)
+    start_refreshes([series.id], grab_missing=body.search_now, retry_sources=True)
     return await get_series(series.id, session)
 
 
@@ -671,10 +671,10 @@ async def refresh_series(
     if wait:
         # synchronous variant for flows that need the refreshed state next
         # (e.g. the volume-resync preview right after a refresh)
-        await refresh_series_full(series_id)
+        await refresh_series_full(series_id, retry_sources=True)
         return {"status": "refreshed"}
     REFRESHING.add(series_id)
-    asyncio.get_running_loop().create_task(refresh_series_full(series_id))
+    asyncio.get_running_loop().create_task(refresh_series_full(series_id, retry_sources=True))
     return {"status": "refreshing"}
 
 

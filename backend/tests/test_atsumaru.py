@@ -2,6 +2,7 @@ import httpx
 import pytest
 import respx
 
+from mangarr.sources import health
 from mangarr.sources.base import SourceVolume
 from mangarr.automation import select_group_variants
 from mangarr.sources.atsumaru import CDN_URL, SITE_URL, AtsumaruSource
@@ -253,3 +254,11 @@ async def test_reader_order_uses_numeric_indices_and_rejects_broken_sequences():
             ]}})
             with pytest.raises(ValueError, match="Atsumaru page"):
                 await source.get_pages("A|x")
+
+
+@respx.mock
+async def test_being_refused_is_reported_as_the_sites_choice():
+    respx.get(SEARCH_URL).respond(403)
+    with pytest.raises(httpx.HTTPStatusError) as caught:
+        await AtsumaruSource().search_series("Berserk")
+    assert health.describe(caught.value) == "refuses requests from Mangarr (HTTP 403)"

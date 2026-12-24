@@ -221,7 +221,7 @@ async def select_best_torrent(
     queries = search_queries(series, [c for c in chapters if c.number in wanted], values or {})
     blocked_hashes = {info_hash.lower() for info_hash in (blocked_hashes or set())}
     candidates: list[tuple[TorrentIndexer, TorrentRelease]] = []
-    seen: set[str] = set()
+    seen: set[tuple] = set()
     for indexer in indexers:
         plan = QueryPlan(indexer, queries)
         for query in plan:
@@ -239,7 +239,7 @@ async def select_best_torrent(
                 key = release.magnet
                 if (
                     not key
-                    or key in seen
+                    or release.identity in seen
                     or (release.source_name, key) in (blocked_payloads or set())
                     or (key.startswith("magnet:") and magnet_btih_hex(key) in blocked_hashes)
                     or release.seeders < min_seeders
@@ -248,7 +248,7 @@ async def select_best_torrent(
                     or not release_matches_series(release.title, series)
                 ):
                     continue
-                seen.add(key)
+                seen.add(release.identity)
                 candidates.append((indexer, release))
             if len(candidates) >= INSPECTION_LIMIT:
                 # A productive title query already supplied enough

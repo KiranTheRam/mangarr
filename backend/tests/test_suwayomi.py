@@ -225,6 +225,10 @@ def test_a_series_the_server_forgot_is_an_error_not_an_empty_list():
     ("HTTP error 503", True, "answered Suwayomi with HTTP 503"),
     ("timeout", True, "could not be reached by Suwayomi"),
     ("Index 0 out of bounds", False, "failed in its Suwayomi extension"),
+    ("Cloudflare bypass currently disabled", False,
+     "is blocked by Cloudflare and needs FlareSolverr set up in Suwayomi"),
+    ("HTTP error 503 (Cloudflare challenge)", False,
+     "is blocked by Cloudflare and needs FlareSolverr set up in Suwayomi"),
 ])
 def test_extension_failures_are_classified_without_leaking_their_text(message, transient, reason):
     # a failed refresh still returns the stored chapters next to its error

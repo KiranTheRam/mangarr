@@ -94,6 +94,14 @@ class TorrentRelease:
     # magnet and therefore have no downloadable metadata bytes to inspect.
     info_hash: str = ""
 
+    @property
+    def identity(self) -> tuple:
+        """The same for one release in two answers. Prowlarr's download links
+        are encrypted anew each time, so those can't tell."""
+        if self.magnet.startswith("magnet:"):
+            return (self.magnet,)
+        return (self.url or self.magnet, self.title, self.size_bytes)
+
 
 ChapterRef = tuple[str, float]  # source chapter ID and the expected chapter number
 
