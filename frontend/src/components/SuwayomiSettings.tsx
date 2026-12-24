@@ -134,8 +134,9 @@ function Sites({ overview }: { overview: Suwayomi }) {
   return <>
     <h4>Your sites</h4>
     <p className="section-hint">
-      Auto-link finds your series on a site by title. Without it, link them under Edit sources on
-      the series page. Set the order in the Sources list above.
+      Turn on Auto-link to find your series on a site by title when they refresh. Different series
+      can share a title, so look over the links it makes. Or link single series under Edit sources on
+      the series page. The order is set in the Sources list above.
     </p>
     {updates > 0 && overview.state === "ready" && <p className="setup-line">
       {updates === 1 ? "1 extension has an update." : `${updates} extensions have updates.`}{" "}

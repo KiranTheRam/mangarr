@@ -36,7 +36,10 @@ from .suwayomi import (
 
 log = logging.getLogger(__name__)
 
-# Whether a new site that passes its check may link series by title.
+# Whether a new site that passes its check may link series by title. Off: in a
+# test of 78 series on 12 sites, some were linked to another series of the same
+# name ("Rainbow", "Orange", even a fan work called "Uzumaki"), and nothing in a
+# title tells those apart.
 AUTO_LINK_NEW_SITES = False
 
 PAGE_SIZE = 20

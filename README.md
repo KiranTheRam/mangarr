@@ -60,16 +60,19 @@ design; it is the automation half of your manga stack.
     Referer. JPEG URLs explicitly request the CDN's JPEG variant. Returned
     bytes are preserved without recompression.
     WebP responses are still packaged as WebP even at a `.jpg` URL.
-  - **Suwayomi** (optional) — use the extensions installed in your own
-    [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) server as extra
-    sources, each with its own place in the priority order. See
-    [Suwayomi sources](#suwayomi-sources-optional).
+  - **Suwayomi** (optional) — read many more sites through extensions, which run
+    in a [Suwayomi](https://github.com/Suwayomi/Suwayomi-Server) container that
+    comes with the Compose file. Search and add sites in Mangarr itself; each is
+    checked and gets its own place in the priority order. See
+    [Suwayomi sites](#suwayomi-sites-optional).
   - **Nyaa.si** (torrents) — Literature/English-translated category, sent to
     qBittorrent; completed downloads are imported automatically (volume packs,
     chapter archives, or loose-image folders). Imports **hardlink** by
     default — the torrent keeps seeding and the library copy costs no extra
     space (downloads and library must share a filesystem; falls back to copy
     automatically, and a copy mode setting is available).
+  - **Prowlarr** (optional, torrents) — connect once to search its indexers. See
+    [Prowlarr and other Torznab indexers](#prowlarr-and-other-torznab-indexers-optional).
 - **Discovery** — import lists follow AniList, MyAnimeList, MangaDex or
   MangaUpdates reading lists and add new entries automatically; a calendar
   shows recent releases and when each ongoing series' next chapter is due
@@ -330,6 +333,7 @@ Environment variables (all optional):
 | `MANGARR_DATA_DIR`   | `data`        | SQLite DB, API key, cached settings               |
 | `MANGARR_SQLITE_WAL` | `true`        | Use SQLite WAL mode (see below)                   |
 | `MANGARR_LOG_LEVEL`  | `INFO`        | Log level (uppercase: `DEBUG`, `INFO`, `WARNING`) |
+| `MANGARR_SUWAYOMI_URL` | *(empty)*   | Suwayomi to use while no address is saved in Settings; the Compose file sets it |
 | `MANGARR_API_KEY`    | *(generated)* | Fixed web UI API key instead of a generated one   |
 | `MANGARR_AUTH_USERNAME` | *(empty)* | Deployment-managed browser login username |
 | `MANGARR_AUTH_PASSWORD` | *(empty)* | Browser login password; set together with username |
@@ -606,60 +610,98 @@ legitimate.
 - Discord notifications, and notifications on grab (a webhook on import
   already exists — see Features).
 
-## Suwayomi sources (optional)
+## Suwayomi sites (optional)
 
-[Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) runs
-Tachiyomi/Mihon extensions. Mangarr can use them as sources, which adds sites it
-has no built-in support for and a fallback for the ones it does.
+1. Start the Suwayomi container that comes with the Compose file:
 
-1. Run Suwayomi v2.4.2373 or newer where Mangarr can reach it. v2.4.2366 is the
-   oldest version that works, but it has known security problems. Install the
-   extensions you want in Suwayomi itself.
-2. In **Settings → Suwayomi**, enter its URL and login, then select **Test and
-   load sources**. No login, basic authentication and Suwayomi's UI login are
-   supported; its "simple login" is not.
-3. Add the sources you want and save. They join the end of the **Sources** list,
-   where you can reorder or disable them like any other source.
-4. Link series under **Edit sources** on the series page. Once you trust a
-   site's matches, turn on **Auto-link** to link series by title on refresh.
+   ```bash
+   docker compose --profile suwayomi up -d
+   ```
 
-Things to know:
+2. In **Settings → Suwayomi sites**, paste the address of an extension store.
+   Mangarr does not come with one. Extensions are programs that run in Suwayomi,
+   so only add stores you trust.
+3. Search for a site and select **Add**.
+4. Turn on **Auto-link** for the site, and refreshing a series looks for it there
+   by title. Or link single series under **Edit sources** on the series page.
 
-- Mangarr reads pages straight through Suwayomi and writes the CBZ itself.
-  Nothing is added to Suwayomi's own download queue or library.
-- Each check makes Suwayomi load the series from its site. Scheduled checks
-  reuse Suwayomi's list for six hours; refreshing a series asks the site.
-- Chapter numbers are read from chapter names. Chapters without a clear number
+Mangarr installs the extension, opens one page of a chapter to check that the
+site can be read, and switches it on if so. Your sites are listed with the result:
+
+| Status | What to do |
+| ------ | ---------- |
+| Works | Nothing. The site is at the end of the **Sources** list, where you can move it up. |
+| Blocked by Cloudflare | Set up FlareSolverr in Suwayomi, then select **Check again**. |
+| Broken | Update its extension if an update is shown, check again later, or use another site. |
+| Suwayomi did not answer | Check that the container is running, then select **Check again**. |
+
+A site that fails its first check stays off until a later check succeeds, or
+until you switch it on yourself. Sites are checked when you add them and when you
+ask, not on a schedule.
+
+Auto-link is off at first because a title is not always enough. Two series can
+share one, and a side story is sometimes listed under the main series' name, so
+look over the links it makes.
+
+### Advanced: Suwayomi
+
+- **Your own Suwayomi.** Enter its address and login under **Advanced**. It needs
+  v2.4.2373 or newer; v2.4.2366 is the oldest version that works, but it has known
+  security problems. No login, basic authentication and Suwayomi's UI login are
+  supported; its "simple login" is not. A saved address always wins over
+  `MANGARR_SUWAYOMI_URL`, and changing it requires entering the password again.
+- **Suwayomi's own web page.** The Compose file publishes no port, as Suwayomi has
+  no login by default. Its comments show how to open it with one.
+- **Extensions.** One that covers several languages adds only yours; **Languages**
+  adds more. Removing a site uninstalls its extension only if Mangarr installed
+  it and no other site uses it. Extension updates are shown next to your sites.
+- **Built-in twins.** A few extensions cover sites Mangarr already reads itself.
+  They are marked; add those only as a backup.
+- **Downloads.** Mangarr reads pages straight through Suwayomi and writes the CBZ
+  itself. Nothing is added to Suwayomi's own download queue or library.
+- **Checks for chapters.** Scheduled checks reuse Suwayomi's list for six hours;
+  refreshing a series asks the site.
+- **Chapter numbers** are read from chapter names. Chapters without a clear number
   are left out: whole volumes, several chapters in one, separately numbered side
   stories, and later seasons that restart their numbering.
-- A few extensions cover sites Mangarr already reads itself. The settings page
-  marks them; add those only as a backup.
-- Links store the site's own addresses. If Suwayomi's database is rebuilt, a link
-  never moves to a different series, but you may have to link the series again.
-- The Mangarr download proxy does not apply. Configure a proxy or FlareSolverr
-  in Suwayomi, which is what contacts the sites.
+- **Links** store the site's own addresses. If Suwayomi's database is rebuilt, a
+  link never moves to a different series, but you may have to link the series again.
+- **Proxy.** Mangarr's download proxy does not apply. Configure a proxy or
+  FlareSolverr in Suwayomi, which is what contacts the sites.
+- **API.** Sites are managed under `/api/v1/suwayomi`. `PUT /api/v1/settings`
+  ignores keys that start with `suwayomi_` or `prowlarr_`, and only changes the
+  keys you send.
 
-## Torznab, Prowlarr, and Jackett (optional)
+## Prowlarr and other Torznab indexers (optional)
 
-In **Settings → Torznab indexers**, add one or more indexers with a name,
-Torznab API URL, API key, and comma-separated category IDs. Copy the API URL
-from Prowlarr or Jackett (for example `http://prowlarr:9696/1/api` or
-`http://jackett:9117/api/v2.0/indexers/my-indexer/results/torznab/api`). Use the
-base API URL without query parameters; Mangarr supplies the key and query.
-An aggregate Torznab endpoint can also be used when supported by your server.
-The default category is comics (`7030`); choose the category IDs your indexer
-uses for manga/books. Search type defaults to `search`; select `book` only
-when the indexer supports it. API keys are masked after saving. Changing a
-saved API URL requires re-entering its key.
+1. In **Settings → Prowlarr**, enter its address and API key and select **Connect**.
+2. If you have not yet, [connect qBittorrent](#using-an-existing-qbittorrent-container),
+   which downloads the torrents.
 
-If you use Prowlarr, **Import from Prowlarr** in the same section fills these in
-for you: enter its address and API key, load its torrent indexers, and add the
-ones you want. This is a one-time copy, so load them again after adding indexers
-in Prowlarr. Each gets books (`7000`), which includes comics, or comics (`7030`)
-if that is all it offers. Many indexers file manga under books but outside
-comics, so `7030` alone can miss most of it. If an indexer returns too many
-novels, change its category to `7030`. Mangarr also searches Nyaa itself, so
-importing it as well is usually unnecessary.
+Mangarr uses every torrent indexer that offers comics or books, and follows what
+you add, rename, disable or remove in Prowlarr: once a day, and when you select
+**Sync now**. If Prowlarr cannot be reached, nothing changes. Switch off the
+indexers you do not want; they stay off. Nyaa starts off while Mangarr's own Nyaa
+source is on.
+
+### Advanced: indexers
+
+- **Categories.** Mangarr searches both comics (`7030`) and books (`7000`), as
+  indexers file manga under either. If one returns too many novels, set it to
+  `7030` under **Advanced**.
+- **Limit.** Mangarr searches at most 20 indexers, including those added by hand.
+- **Indexers imported by an earlier version** move to the Prowlarr list when you
+  connect, and keep your choices.
+- **Jackett and other indexers.** Under **Other Torznab indexers**, add a name,
+  Torznab API URL (for example
+  `http://jackett:9117/api/v2.0/indexers/my-indexer/results/torznab/api`), API key
+  and comma-separated category IDs. Use the base API URL without query parameters;
+  Mangarr supplies the key and query. Search type defaults to `search`; select
+  `book` only when the indexer supports it. A Prowlarr sync never changes these.
+- **Keys** are masked after saving. Changing the address they belong to requires
+  entering them again.
+
+### Torrent searches
 
 Enable and configure qBittorrent to include torrent releases in **Search
 Releases**. Nyaa and direct sources keep their existing controls. Results show
