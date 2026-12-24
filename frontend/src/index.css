@@ -1536,6 +1536,9 @@ h4.link-text:hover {
 ul.priority-list {
   list-style: none;
 }
+.priority-row > .toggle {
+  margin-left: auto;
+}
 .priority-list + .section-hint {
   margin-top: 10px;
 }
