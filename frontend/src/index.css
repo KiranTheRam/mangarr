@@ -1498,6 +1498,97 @@ h4.link-text:hover {
   line-height: 1;
 }
 
+/* ---------- Suwayomi sites and Prowlarr indexers ---------- */
+
+.settings-section h4 {
+  margin: 20px 0 6px;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+/* what to do next, shown first */
+.setup-step {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--info);
+  border-radius: 6px;
+}
+.setup-step p + p {
+  margin-top: 8px;
+}
+.setup-step code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.setup-step form {
+  margin-top: 12px;
+}
+.setup-step .section-hint {
+  margin-bottom: 0;
+}
+.setup-line {
+  margin: 12px 0;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+ul.priority-list {
+  list-style: none;
+}
+.site-row {
+  flex-wrap: wrap;
+}
+.site-row .error-banner,
+.site-row .language-picker {
+  flex: 1 1 100%;
+  margin: 4px 0;
+}
+.site-text {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.site-text .priority-hint {
+  display: block;
+  margin-top: 3px;
+}
+.site-actions,
+.site-search,
+.site-adult,
+.language-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.site-search {
+  margin-bottom: 12px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.site-search input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.language-picker {
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.store-address {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+details.advanced {
+  margin-top: 18px;
+}
+details.advanced summary {
+  padding: 4px 0;
+  color: var(--text-dim);
+  font-size: 13px;
+  cursor: pointer;
+}
+
 /* ---------- per-source download proxy ---------- */
 
 .mobile-proxy-settings {

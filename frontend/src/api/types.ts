@@ -10,11 +10,22 @@ export interface KavitaLibrary {
 }
 
 export interface ProwlarrIndexer {
+  id: string;
   name: string;
-  url: string;
-  /** Empty when the indexer offers neither comics nor books. */
+  /** Why it is searched or not; see backend/mangarr/sources/prowlarr.py. */
+  state: "on" | "off" | "disabled" | "built_in" | "limit";
   categories: string;
-  enabled: boolean;
+  custom_categories: boolean;
+}
+
+export interface Prowlarr {
+  connected: boolean;
+  url: string;
+  synced_at: string | null;
+  error: string;
+  unusable: string[];
+  limit: number;
+  indexers: ProwlarrIndexer[];
 }
 
 export interface KavitaTestResult {
@@ -23,11 +34,58 @@ export interface KavitaTestResult {
   libraries: KavitaLibrary[];
 }
 
-export interface SuwayomiTestResult {
-  ok: boolean;
+export interface SuwayomiSite {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** Whether refreshes may link series on this site by title. */
+  auto_link: boolean;
+  pkg: string;
+  adult: boolean;
+  built_in: string;
+  check: { result: "works" | "cloudflare" | "broken" | "unreachable"; detail: string; at: string } | null;
+  checking: boolean;
+  missing: boolean;
+  update: boolean;
+  obsolete: boolean;
+  languages: number;
+}
+
+export interface Suwayomi {
+  state: "missing" | "not_started" | "unreachable" | "login" | "unusable" | "ready";
+  message: string;
   version: string;
   warning: string;
-  sources: { id: string; name: string; lang: string; nsfw: boolean; built_in: string }[];
+  saved_address: boolean;
+  default_address: boolean;
+  language: string;
+  stores: { name: string; url: string }[];
+  sites: SuwayomiSite[];
+}
+
+export interface SuwayomiExtension {
+  pkg: string;
+  name: string;
+  lang: string;
+  adult: boolean;
+  built_in: string;
+  added: boolean;
+}
+
+export interface SuwayomiExtensions {
+  items: SuwayomiExtension[];
+  total: number;
+  hidden_adult: number;
+  page: number;
+  pages: number;
+  languages: string[];
+}
+
+export interface SuwayomiChoice {
+  id: string;
+  name: string;
+  lang: string;
+  added: boolean;
 }
 
 export interface SourceLink {

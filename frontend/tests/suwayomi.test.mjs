@@ -8,63 +8,144 @@ import { createServer } from "vite";
 const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
 after(() => server.close());
 const { SourcePriority } = await server.ssrLoadModule("/src/pages/Settings.tsx");
-const { SuwayomiSettings, SuwayomiSourcePicker } =
+const { ExtensionList, LanguagePicker, SuwayomiSettings, pollInterval, siteStatus } =
   await server.ssrLoadModule("/src/components/SuwayomiSettings.tsx");
+const { changedSettings } = await server.ssrLoadModule("/src/settingsForm.ts");
 const { ErrorNotice } = await server.ssrLoadModule("/src/components/common.tsx");
 const { nameSources, setSuwayomiLabels, sourceLabel, suwayomiEntries } = await server.ssrLoadModule("/src/sources.ts");
-const render = (component, props) => renderToStaticMarkup(createElement(
-  QueryClientProvider, { client: new QueryClient() }, createElement(component, props)));
 
-const entry = { id: "42", name: "MangaPill (EN)", enabled: true, auto_link: false };
+const render = (component, props, data = {}) => {
+  const client = new QueryClient();
+  for (const [key, value] of Object.entries(data)) client.setQueryData([key], value);
+  return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(component, props)));
+};
+
+const at = "2026-01-02T03:04:05Z";
+const site = {
+  id: "42", name: "MangaPill (EN)", enabled: true, auto_link: false, pkg: "ext.pill", adult: false, built_in: "",
+  check: { result: "works", detail: "", at }, checking: false, missing: false, update: false, obsolete: false, languages: 1,
+};
+const store = { name: "A store", url: "https://store.example.org/index.json" };
+const ready = {
+  state: "ready", message: "", version: "v2.4.2373", warning: "", saved_address: false, default_address: true,
+  language: "en", stores: [store], sites: [site],
+};
+const settings = (overview, saved = {}) => render(SuwayomiSettings, { saved }, { suwayomi: { ...ready, ...overview } });
+
 const form = {
   source_priority: "mangadex", source_mangadex_enabled: "true",
-  suwayomi_url: "http://suwayomi:4567", suwayomi_sources: JSON.stringify([entry]),
+  suwayomi_sources: JSON.stringify([{ id: "42", name: "MangaPill (EN)", enabled: true }]),
 };
 
 test("a chosen source is ordered with the built-in ones and has no proxy switch", () => {
-  const html = render(SourcePriority, { form, setForm() {} });
+  const html = render(SourcePriority, { form, setForm() {}, switchSite() {} });
   assert.equal((html.match(/class="priority-row/g) ?? []).length, 2);
   assert.ok(html.indexOf("MangaDex") < html.indexOf("MangaPill (EN)"));
   assert.match(html, /aria-label="Disable MangaPill \(EN\)"/);
   assert.doesNotMatch(html, /Use proxy for MangaPill/);
 });
 
-test("disabling a source keeps its other settings", () => {
-  let next;
-  const tree = SourcePriority({ form, setForm: (value) => { next = value; } });
-  const toggles = [];
+test("switching a site in the source list saves it at once and leaves the form alone", () => {
+  const switched = [];
+  const tree = SourcePriority({
+    form, setForm: () => assert.fail("the form does not hold sites"),
+    switchSite: (id, enabled) => switched.push([id, enabled]),
+  });
   const walk = (node) => {
     if (Array.isArray(node)) return node.forEach(walk);
     if (!node?.props) return;
-    if (node.props.label === "Disable MangaPill (EN)") toggles.push(node);
+    if (node.props.label === "Disable MangaPill (EN)") node.props.onChange(false);
     walk(node.props.children);
   };
   walk(tree);
-  toggles[0].props.onChange(false);
-  assert.deepEqual(JSON.parse(next.suwayomi_sources), [{ ...entry, enabled: false }]);
-  assert.equal(next.source_mangadex_enabled, "true");
+  assert.deepEqual(switched, [["42", false]]);
 });
 
-test("automatic linking is off and logins stay hidden until needed", () => {
-  const html = render(SuwayomiSettings, { form, setForm() {} });
-  assert.match(html, /aria-label="Link series on MangaPill \(EN\) automatically" aria-pressed="false"/);
-  assert.doesNotMatch(html, /suwayomi-password/);
-  const login = render(SuwayomiSettings, {
-    form: { ...form, suwayomi_auth: "basic", suwayomi_password: "••••••••" }, setForm() {} });
+test("a form saves only what was changed in it", () => {
+  const saved = { a: "1", b: "2" };
+  assert.deepEqual(changedSettings({ a: "1", b: "3" }, saved), { b: "3" });
+  assert.deepEqual(changedSettings({ a: "1", b: "2" }, saved), {});  // typed back
+  // b changed elsewhere meanwhile: the edit to a does not bring the old value back
+  const edits = changedSettings({ ...saved, a: "9" }, saved);
+  assert.deepEqual({ ...saved, b: "new", ...edits }, { a: "9", b: "new" });
+});
+
+test("each state leads with its next step", () => {
+  const start = settings({ state: "not_started", stores: [], sites: [] });
+  assert.match(start, /docker compose --profile suwayomi up -d/);
+  assert.doesNotMatch(start, /role="alert"|Store address|<details[^>]* open/);  // nothing is wrong
+  assert.match(settings({ state: "missing", default_address: false, stores: [], sites: [] }), /<details[^>]* open/);
+
+  const empty = settings({ stores: [], sites: [] });
+  assert.match(empty, /<label for="suwayomi-store">Store address/);
+  assert.match(empty, /only add stores you trust/);
+  assert.doesNotMatch(empty, /https?:\/\/(?!suwayomi:4567)/);  // no store is suggested
+  assert.doesNotMatch(empty, /site-query/);
+
+  const working = settings({});
+  assert.match(working, /<label for="site-query">Search/);
+  assert.match(working, /aria-label="Remove store A store"/);
+
+  const down = settings({ state: "unreachable", message: "Could not reach Suwayomi", saved_address: true, stores: [] });
+  assert.match(down, /role="alert">Could not reach Suwayomi/);
+  assert.match(down, /<details[^>]* open/);
+  assert.match(down, /MangaPill \(EN\)/);
+});
+
+test("logins stay hidden until needed and the password masked", () => {
+  assert.doesNotMatch(settings({}), /suwayomi-password/);
+  const login = settings({}, { suwayomi_url: "http://x", suwayomi_auth: "basic", suwayomi_password: "••••••••" });
   assert.match(login, /id="suwayomi-password" type="password"[^>]*value="••••••••"/);
 });
 
-test("the picker shows English first, hides added sources and flags built-in twins", () => {
-  const html = render(SuwayomiSourcePicker, {
-    chosen: new Set(["42"]), onAdd() {},
-    available: [
-      { id: "42", name: "MangaPill (EN)", lang: "en", nsfw: false, built_in: "" },
-      { id: "7", name: "Weeb Central (EN)", lang: "en", nsfw: false, built_in: "weebcentral" },
-      { id: "8", name: "Autre (FR)", lang: "fr", nsfw: false, built_in: "" },
-    ],
-  });
-  assert.doesNotMatch(html, /Add MangaPill|Autre/);
+test("a site says whether it works and what to do", () => {
+  const status = (changes) => siteStatus({ ...site, ...changes });
+  const check = (result, detail = "") => ({ check: { result, detail, at } });
+  assert.equal(status({}).label, "Works");
+  assert.match(status(check("cloudflare")).next, /FlareSolverr/);
+  assert.match(status(check("broken", "lists no chapters")).next, /^The site lists no chapters\. Check again later/);
+  assert.match(status({ ...check("broken", "x"), update: true }).next, /Update its extension/);
+  assert.match(status(check("unreachable")).next, /once Suwayomi is running/);
+  assert.equal(status({ checking: true }).label, "Checking…");
+  assert.equal(status({ check: null }).label, "Not checked");
+  assert.match(status({ missing: true }).next, /Install it again/);
+});
+
+test("every control of a site is labelled with its name", () => {
+  const html = settings({ sites: [{ ...site, update: true, languages: 3 }] });
+  for (const label of ["Check again: ", "Update: ", "Languages: ", "Remove ", "Use "]) {
+    assert.match(html, new RegExp(`aria-label="${label}MangaPill \\(EN\\)"`));
+  }
+  assert.match(html, /aria-label="Link series on MangaPill \(EN\) by title" aria-pressed="false"/);
+  assert.match(html, /1 extension has an update/);
+});
+
+test("sites to add show twins and adult sites, and what is already added", () => {
+  const item = { pkg: "a", name: "Weeb Central", lang: "en", adult: false, built_in: "weebcentral", added: false };
+  const html = render(ExtensionList, { language: "en", found: {
+    items: [item, { ...item, pkg: "b", name: "Many", lang: "all", adult: true, built_in: "", added: true }],
+    total: 2, hidden_adult: 1, page: 1, pages: 1, languages: ["en"],
+  } });
   assert.match(html, /already has WeebCentral built in/);
+  assert.match(html, /not counting 1 adult site/);
+  assert.match(html, /aria-label="Add Weeb Central"/);
+  assert.match(html, /Several languages\. Adult\./);
+  assert.doesNotMatch(html, /aria-label="Add Many"/);
+});
+
+test("only languages that are not added yet can be picked", () => {
+  const choice = { id: "1", name: "Many (EN)", lang: "en", added: true };
+  const html = render(LanguagePicker, { pkg: "x", choices: [choice, { ...choice, id: "2", lang: "fr", added: false }] });
+  assert.match(html, /<option value="2">French/);
+  assert.doesNotMatch(html, /English/);
+  assert.match(render(LanguagePicker, { pkg: "x", choices: [choice] }), /Every language is added/);
+});
+
+test("the page looks again only while something is going on", () => {
+  assert.equal(pollInterval(ready), false);
+  assert.equal(pollInterval({ ...ready, sites: [{ ...site, checking: true }] }), 2000);
+  assert.equal(pollInterval({ ...ready, state: "not_started" }), 5000);
+  assert.equal(pollInterval(undefined), false);
 });
 
 test("labels survive a removed source and unreadable settings", () => {

@@ -43,8 +43,6 @@ export interface SuwayomiEntry {
   id: string;
   name: string;
   enabled: boolean;
-  /** Whether refreshes may link series on this site by title. */
-  auto_link: boolean;
 }
 
 export function suwayomiEntries(raw: string | undefined): SuwayomiEntry[] {

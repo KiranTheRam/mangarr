@@ -232,6 +232,7 @@ const taskNames: Record<string, [title: string, description: string]> = {
   qbt_sync: ["Torrent sync", "Checks qBittorrent and imports finished torrents."],
   import_lists: ["Import lists", "Adds new series from your enabled lists."],
   volume_recovery: ["Recycled chapters", "Deletes replaced chapter files after their recovery period."],
+  prowlarr_sync: ["Prowlarr sync", "Copies new, renamed and removed indexers from Prowlarr."],
   series_deletions: ["Series removal", "Finishes removals that had to wait for a busy series."],
 };
 
