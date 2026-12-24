@@ -449,16 +449,34 @@ class ApiKeyCreateIn(BaseModel):
     name: str
 
 
-class ProwlarrImportIn(BaseModel):
+class ProwlarrConnectionIn(BaseModel):
     url: str
     api_key: str
 
 
+class ProwlarrIndexerIn(BaseModel):
+    enabled: bool | None = None
+    categories: str | None = None  # empty goes back to the automatic choice
+
+
 class ProwlarrIndexerOut(BaseModel):
+    id: str
     name: str
-    url: str  # its Torznab API URL
-    categories: str  # "" when it offers neither comics nor books
-    enabled: bool
+    # why it is searched or not: off by the user, disabled in Prowlarr, a site
+    # Mangarr searches itself, or over the number of indexers it can use
+    state: Literal["on", "off", "disabled", "built_in", "limit"]
+    categories: str
+    custom_categories: bool
+
+
+class ProwlarrOut(BaseModel):
+    connected: bool
+    url: str
+    synced_at: datetime | None
+    error: str  # why the latest sync failed; the indexers are then unchanged
+    unusable: list[str]  # indexers with neither comics nor books
+    limit: int
+    indexers: list[ProwlarrIndexerOut]
 
 
 class QbtTestIn(BaseModel):

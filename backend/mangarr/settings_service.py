@@ -45,6 +45,11 @@ DEFAULTS: dict[str, str] = {
     "mangadex_password": "",
     "mangadex_language": "en",
     "torznab_indexers": "[]",
+    # Prowlarr: its indexers are copied from it (see sources/prowlarr.py)
+    "prowlarr_url": "",
+    "prowlarr_api_key": "",
+    "prowlarr_indexers": "[]",
+    "prowlarr_sync": "{}",
     "torrent_query_templates": "{series}",
     "torrent_monitor_enabled": "false",
     # qBittorrent
@@ -139,6 +144,7 @@ MANAGED_KEYS = frozenset(key for key in DEFAULTS if key.startswith(("suwayomi_",
 SECRET_KEYS = {
     "mangadex_client_secret", "mangadex_password", "qbittorrent_password",
     "webhook_secret", "kavita_api_key", "download_proxy_url", "suwayomi_password",
+    "prowlarr_api_key",
     *{f"source_{name}_proxy_url" for name in SOURCE_PROXY_NAMES},
 }
 

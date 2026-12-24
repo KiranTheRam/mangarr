@@ -10,8 +10,6 @@ from ..schemas import (
     KavitaLibraryOut,
     KavitaTestIn,
     KavitaTestOut,
-    ProwlarrImportIn,
-    ProwlarrIndexerOut,
     QbtTestIn,
     WebhookTestIn,
 )
@@ -28,6 +26,7 @@ SECRET_DESTINATIONS = {
     "kavita_api_key": ("kavita_url",),
     "qbittorrent_password": ("qbittorrent_url", "qbittorrent_username"),
     "suwayomi_password": ("suwayomi_url", "suwayomi_username"),
+    "prowlarr_api_key": ("prowlarr_url",),
 }
 
 
@@ -133,18 +132,6 @@ async def kavita_test(body: KavitaTestIn, session: AsyncSession = Depends(get_se
             for lib in libraries
         ],
     )
-
-
-@router.post("/prowlarr/indexers", response_model=list[ProwlarrIndexerOut])
-async def prowlarr_indexers(body: ProwlarrImportIn):
-    """List Prowlarr's torrent indexers for the settings page to add. The
-    connection itself is not saved."""
-    from ..sources.prowlarr import ProwlarrError, list_indexers
-
-    try:
-        return await list_indexers(body.url, body.api_key)
-    except ProwlarrError as exc:
-        raise HTTPException(400, str(exc)) from exc
 
 
 @router.post("/qbittorrent/test")

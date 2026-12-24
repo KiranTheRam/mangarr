@@ -41,6 +41,7 @@ async def test_schedule_lists_every_task_and_follows_interval_changes(sessions, 
         assert {name: row["interval_seconds"] for name, row in rows.items()} == {
             "monitor": 3600, "direct_queue": 10, "qbt_sync": 8,
             "import_lists": 6 * 3600, "volume_recovery": 24 * 3600, "series_deletions": 60,
+            "prowlarr_sync": 24 * 3600,
         }
         assert all(row["next_run_at"] and not row["outcome"] for row in rows.values())
         scheduler.reschedule_monitor(17)

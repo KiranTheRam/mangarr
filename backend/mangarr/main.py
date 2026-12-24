@@ -16,6 +16,7 @@ from .api import (
     issues,
     library,
     library_import,
+    prowlarr,
     queue,
     search,
     series,
@@ -90,6 +91,7 @@ api.include_router(search.router)
 api.include_router(queue.router)
 api.include_router(settings.router)
 api.include_router(suwayomi.router)
+api.include_router(prowlarr.router)
 api.include_router(apikeys.router)
 api.include_router(system.router)
 app.mount("/api/v1", api)
