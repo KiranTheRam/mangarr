@@ -13,7 +13,7 @@ from ..schemas import (
     QbtTestIn,
     WebhookTestIn,
 )
-from ..sources import suwayomi
+from ..sources import prowlarr, suwayomi
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -67,7 +67,8 @@ async def _update_settings(body: dict[str, str], session: AsyncSession) -> dict[
         if "torznab_indexers" in to_save:
             from ..sources.torznab import restore_keys
 
-            to_save["torznab_indexers"] = restore_keys(to_save["torznab_indexers"], current["torznab_indexers"])
+            to_save["torznab_indexers"] = restore_keys(
+                prowlarr.without_adopted(to_save["torznab_indexers"], current), current["torznab_indexers"])
         if "source_priority" in to_save:
             to_save["source_priority"] = suwayomi.merge_priority(to_save["source_priority"], current)
         merged = {**current, **to_save}

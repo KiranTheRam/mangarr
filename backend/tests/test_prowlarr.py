@@ -176,7 +176,10 @@ async def test_indexers_added_by_hand_are_left_alone_and_imported_ones_adopted(d
         by_hand, {**imported, "categories": "7000"},
         {**imported, "id": "off", "name": "Off", "url": f"{URL}/3/api", "enabled": False, "search_type": "book"}])})
     answer(server, indexer(1, "One"), indexer(2, "Two"), indexer(3, "Three"))
+    form = await settings_api.get_settings(db)
     out = await connect(db)
+    # a settings form opened before does not bring the adopted ones back
+    await settings_api.update_settings(form, db)
     values = await settings_service.get_all(db)
     assert json.loads(values["torznab_indexers"]) == [by_hand]
     assert shown(out) == {"One (Prowlarr)": "on", "Two": "on", "Three": "off"}

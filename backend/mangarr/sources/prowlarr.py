@@ -100,6 +100,16 @@ def _adopt(item: dict, added: dict) -> dict:
     }
 
 
+def without_adopted(by_hand: str, values: dict[str, str]) -> str:
+    """The indexers added by hand from a settings form, which may have been
+    opened before some of them moved to the ones from Prowlarr."""
+    adopted = {e["id"] for e in json.loads(values["prowlarr_indexers"])}
+    try:
+        return json.dumps([e for e in json.loads(by_hand) if e.get("id") not in adopted])
+    except (ValueError, TypeError, AttributeError):
+        return by_hand  # rejected when it is validated
+
+
 def merge(base: str, entries: list[dict], found: list[dict], by_hand: list[dict]) -> tuple[list[dict], list[dict]]:
     """The entries after a sync, and what is left of the ones added by hand.
     Follows additions, renames, disabling and removal in Prowlarr, and keeps
