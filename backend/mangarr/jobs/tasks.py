@@ -20,6 +20,7 @@ from sqlalchemy import and_, func, or_, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import kavita, notifications, settings_service
+from ..authors import same_author
 from ..automation import (
     FINISHED_SERIES_MODES,
     MERGED_FILE_SOURCE,
@@ -77,7 +78,8 @@ from ..models import (
 )
 from ..sources import health, registry
 from ..sources.base import (
-    DirectSource, SourceChapter, SourceVolume, background_check, is_volume_release, list_releases,
+    DirectSource, SourceChapter, SourceSeries, SourceVolume, background_check, is_volume_release,
+    list_releases,
 )
 from ..titles import (
     alternate_titles,
@@ -280,6 +282,10 @@ async def refresh_series_metadata(session: AsyncSession, series: Series) -> None
         series.genres = ",".join(meta.genres)
         series.total_chapters = meta.total_chapters
         series.total_volumes = meta.total_volumes
+    # each provider romanizes names its own way, so keep both spellings
+    series.authors = "\n".join(dict.fromkeys(
+        name for found in (meta, mu_meta) if found is not None for name in found.authors
+    )) or series.authors or ""
     if mu_meta is not None:
         # progress data: MangaUpdates wins whenever it knows more
         if mu_meta.status != "unknown":
@@ -355,11 +361,42 @@ LINK_RETRY_AFTER_SECONDS = 24 * 3600.0
 _link_retry_at: dict[tuple[int, str], float] = {}
 
 
+MAX_AUTHOR_CHECKS = 3  # per search; each one makes the source load a page
+
+
+async def _match_candidates(
+    src: DirectSource, series: Series, candidates: list[SourceSeries], titles: list[str],
+    query: str, refused: set[str],
+) -> tuple[SourceSeries | None, bool]:
+    """The search result that is this series, and whether that is certain.
+    Results by other authors are added to `refused`."""
+    for _ in range(MAX_AUTHOR_CHECKS):
+        candidates = [c for c in candidates if c.external_id not in refused]
+        match = closest_match(candidates, titles)
+        # fall back to the top result only when its title plausibly IS this
+        # series (spacing variants etc.)
+        if match is None and candidates and plausible_title_match(candidates[0].title, query):
+            match = candidates[0]
+        if match is None or not getattr(src, "checks_authors", False):
+            return match, True
+        details = await src.get_series_details(match.external_id)
+        same = same_author((series.authors or "").split("\n"), details.authors if details else "")
+        if same is not False:
+            return match, bool(same)
+        log.info("Not linking %r to %s:%s: it is by %r",
+                 series.title, src.name, match.external_id, details.authors)
+        refused.add(match.external_id)
+    return None, True
+
+
 async def link_sources(
     session: AsyncSession, series: Series, values: dict[str, str],
     respect_backoff: bool = False,
 ) -> None:
     """Auto-match the series on every enabled direct source it isn't linked to.
+
+    Sources that name authors must agree on them. Where nobody is named, the
+    title only counts if this is the best known series that has it.
 
     `respect_backoff=True` (the scheduled monitor) skips sources that recently
     yielded no match; user-driven refreshes pass False to always retry. A
@@ -368,9 +405,12 @@ async def link_sources(
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
     known_titles = metadata_titles(series)
+    best_known: dict[str, bool] = {}
     for src in registry.enabled_direct_sources(values):
         if src.name in linked or not getattr(src, "auto_link", True):
             continue
+        if getattr(src, "checks_authors", False) and series.authors is None:
+            continue  # until the metadata has been read
         backoff_key = (series.id, src.name)
         if respect_backoff and time.monotonic() < _link_retry_at.get(backoff_key, 0.0):
             continue
@@ -379,12 +419,15 @@ async def link_sources(
         match = None
         searched = False
         failure: Exception | None = None
+        refused: set[str] = set()
         # try each known title variant until the source yields a match
         for query in titles[:4]:
             if not source_title_key(query):
                 continue
             try:
                 candidates = await src.search_series(query)
+                candidates = [c for c in candidates if not is_other_edition(c.title, known_titles)]
+                match, certain = await _match_candidates(src, series, candidates, titles, query, refused)
             except Exception as exc:
                 log.warning("source %s search failed for %r: %s", src.name, query, exc)
                 _note_source_failure(src.name, exc)
@@ -392,14 +435,21 @@ async def link_sources(
                 break
             searched = True
             health.record_success(src.name)
-            candidates = [c for c in candidates if not is_other_edition(c.title, known_titles)]
-            match = closest_match(candidates, titles)
-            if match is None and candidates:
-                # fall back to the top result only when its title plausibly IS
-                # this series (spacing variants etc.)
-                top = candidates[0]
-                if plausible_title_match(top.title, query):
-                    match = top
+            if match and not certain:
+                key = source_title_key(match.title)
+                try:
+                    if key not in best_known:
+                        best_known[key] = await mangaupdates.is_best_known(match.title, series.mangaupdates_id)
+                except Exception as exc:
+                    # not the source's fault, so it is not put on hold
+                    log.warning("could not verify %r on %s: %s", series.title, src.name, exc)
+                    match, failure = None, exc
+                    break
+                if not best_known[key]:
+                    log.info("Not linking %r to %s:%s: it names no author and a better known series has this title",
+                             series.title, src.name, match.external_id)
+                    refused.add(match.external_id)
+                    match = None
             if match:
                 break
         if failure is not None:

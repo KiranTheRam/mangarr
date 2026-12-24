@@ -67,7 +67,7 @@ POPULAR = """mutation ($source: LongString!) {
 }"""
 FETCH_MANGA = """mutation ($manga: Int!) {
   fetchMangaAndChapters(input: { id: $manga, fetchManga: true, fetchChapters: false }) {
-    manga { title realUrl description }
+    manga { title realUrl description author artist }
   }
 }"""
 FIND_MANGA = """query ($source: LongString!, $url: String!) {
@@ -420,11 +420,12 @@ class _PageURL(str):
 # ---------------------------------------------------------------- source
 
 class SuwayomiSource(DirectSource):
+    checks_authors = True
+
     def __init__(self, client: SuwayomiClient, source_id: str, label: str, auto_link: bool) -> None:
         self.name = PREFIX + source_id
         self.source_id = source_id
         self.label = label
-        # Off until the user trusts the site's matches; manual links always work.
         self.auto_link = auto_link
         self.client = client
         self._limiter = _site_limiter(source_id)
@@ -446,7 +447,7 @@ class SuwayomiSource(DirectSource):
         ]
 
     async def get_series_details(self, external_id: str) -> SourceSeries:
-        """The series' page and description, which search results lack. Covers
+        """The series' page, description and authors, which search results lack. Covers
         are left out: Suwayomi serves them only to clients that log in."""
         manga = await self._manga(external_id)
         await self._limiter.acquire()
@@ -455,6 +456,7 @@ class SuwayomiSource(DirectSource):
         return SourceSeries(
             self.name, external_id, _text(found.get("title")), url=_web_url(found),
             description=_text(found.get("description")),
+            authors="\n".join(filter(None, (_text(found.get("author")), _text(found.get("artist"))))),
         )
 
     async def _manga(self, url: str) -> dict:

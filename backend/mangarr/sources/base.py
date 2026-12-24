@@ -32,6 +32,7 @@ class SourceSeries:
     alt_titles: list[str] = field(default_factory=list)
     cover_url: str = ""
     description: str = ""
+    authors: str = ""  # as the source writes them
 
 
 @dataclass
@@ -112,6 +113,8 @@ class DirectSource(ABC):
     name: str
     # Whether a refresh may link series here by title without being asked.
     auto_link: bool = True
+    # Whether get_series_details names the authors, to check a link by title.
+    checks_authors: bool = False
     manual_search_limit: int = 20
     # Fallbacks support standalone source instances. Registry settings are
     # task-local, even though the adapter objects themselves are singletons.

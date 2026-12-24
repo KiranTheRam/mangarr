@@ -1,3 +1,5 @@
+import re
+
 import httpx
 
 from .. import USER_AGENT
@@ -30,7 +32,10 @@ query ($search: String, $perPage: Int) {{
 
 GET_QUERY = f"""
 query ($id: Int) {{
-  Media(id: $id, type: MANGA) {{ {MEDIA_FIELDS} }}
+  Media(id: $id, type: MANGA) {{
+    {MEDIA_FIELDS}
+    staff(perPage: 10, sort: RELEVANCE) {{ edges {{ role node {{ name {{ full }} }} }} }}
+  }}
 }}
 """
 
@@ -81,6 +86,9 @@ STATUS_MAP = {
     "NOT_YET_RELEASED": "not_yet_released",
 }
 
+# "Story & Art", "Original Creator", but not "Assistant" or "Translator (English)"
+_AUTHOR_ROLE = re.compile(r"^(?:story|art|original (?:story|creator)|illustration)\b", re.I)
+
 # AniList allows ~90 req/min; stay well under it
 _limiter = RateLimiter(rate=1, per_seconds=1)
 
@@ -130,6 +138,11 @@ class AniListProvider(MetadataProvider):
             cover_url=cover.get("extraLarge") or cover.get("large") or "",
             banner_url=media.get("bannerImage") or "",
             genres=media.get("genres") or [],
+            authors=[
+                name for edge in ((media.get("staff") or {}).get("edges") or [])
+                if _AUTHOR_ROLE.match(edge.get("role") or "")
+                and (name := ((edge.get("node") or {}).get("name") or {}).get("full"))
+            ],
             total_chapters=media.get("chapters"),
             total_volumes=media.get("volumes"),
         )

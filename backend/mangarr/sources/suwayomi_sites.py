@@ -36,12 +36,6 @@ from .suwayomi import (
 
 log = logging.getLogger(__name__)
 
-# Whether a new site that passes its check may link series by title. Off: in a
-# test of 78 series on 12 sites, some were linked to another series of the same
-# name ("Rainbow", "Orange", even a fan work called "Uzumaki"), and nothing in a
-# title tells those apart.
-AUTO_LINK_NEW_SITES = False
-
 PAGE_SIZE = 10
 # How long the stores' lists are reused before Suwayomi asks for them again.
 CATALOG_SECONDS = 3600
@@ -356,7 +350,7 @@ def _add_entries(entries: list[dict], chosen: list[dict], pkg: str, installed: b
     for source in chosen:
         entry = known.get(source["id"])
         if entry is None:
-            entry = {"id": source["id"], "name": source["name"], "enabled": False, "auto_link": False, "held": True}
+            entry = {"id": source["id"], "name": source["name"], "enabled": False, "auto_link": True, "held": True}
             entries.append(entry)
         entry.update(pkg=pkg, installed=installed)
     if len(entries) > MAX_SOURCES:
@@ -429,7 +423,7 @@ async def _check_and_save(source_id: str) -> None:
                     continue
                 entry["check"] = {"result": result, "detail": detail, "at": utcnow().isoformat()}
                 if result == "works" and entry.pop("held", False):
-                    entry.update(enabled=True, auto_link=AUTO_LINK_NEW_SITES)
+                    entry["enabled"] = True
         if result == "works":
             end_cooldowns(source.name)
             health.record_success(source.name)

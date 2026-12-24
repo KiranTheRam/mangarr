@@ -79,7 +79,8 @@ class Server:
             "fetchSourceManga": lambda: {"fetchSourceManga": {"mangas": [
                 {"title": "Berserk", "url": "/manga/1/berserk", "realUrl": None}]}},
             "fetchManga: true": lambda: {"fetchMangaAndChapters": {"manga": {
-                "title": "Berserk", "realUrl": "https://site.example/berserk", "description": "Guts."}}},
+                "title": "Berserk", "realUrl": "https://site.example/berserk", "description": "Guts.",
+                "author": "Miura Kentarou", "artist": None}}},
             "fetchMangaAndChapters": lambda: {"fetchMangaAndChapters": {"chapters": self.chapters}},
             "fetchChapterPages": lambda: {"fetchChapterPages": {
                 "pages": [f"/api/v1/manga/8/chapter/{self.find(v['chapter'])['sourceOrder']}/page/{i}" for i in (0, 1)],
@@ -189,8 +190,8 @@ def test_series_and_chapters_are_identified_by_site_urls():
 def test_details_tell_two_series_with_one_title_apart():
     server = Server()
     details = run(server, lambda: source().get_series_details("/manga/1/berserk"))
-    assert (details.external_id, details.url, details.description) == (
-        "/manga/1/berserk", "https://site.example/berserk", "Guts.")
+    assert (details.external_id, details.url, details.description, details.authors) == (
+        "/manga/1/berserk", "https://site.example/berserk", "Guts.", "Miura Kentarou")
     assert "fetchMangaAndChapters" not in server.asked  # the chapter list is not scraped
 
 
@@ -371,7 +372,8 @@ def test_bad_settings_are_rejected(change):
 def test_series_are_linked_by_title_only_when_allowed(auto_link):
     series = SimpleNamespace(
         id=990 + auto_link, title="Berserk", provider_title="", title_english="", title_romaji="",
-        title_native="", alt_titles="", search_title="", source_links=[], year=None)
+        title_native="", alt_titles="", search_title="", source_links=[], year=None,
+        authors="MIURA Kentaro")
     v = {k: "false" if k.startswith("source_") and k.endswith("_enabled") else x
          for k, x in values(auto_link=auto_link).items()}
 

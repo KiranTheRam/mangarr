@@ -73,6 +73,9 @@ class Series(Base):
     cover_url: Mapped[str] = mapped_column(String, default="")
     banner_url: Mapped[str] = mapped_column(String, default="")
     genres: Mapped[str] = mapped_column(String, default="")  # comma-separated
+    # writers and artists, newline-separated; NULL = metadata not read since
+    # this column was added
+    authors: Mapped[str | None] = mapped_column(Text, nullable=True)
     total_chapters: Mapped[int | None] = mapped_column(Integer, nullable=True)
     total_volumes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     monitored: Mapped[bool] = mapped_column(Boolean, default=True)

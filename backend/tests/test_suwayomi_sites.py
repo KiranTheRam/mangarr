@@ -317,8 +317,7 @@ async def test_a_store_that_is_down_does_not_hide_the_extensions(db, server):
 
 # ---------------------------------------------------------------- add a site
 
-async def test_adding_a_site_installs_checks_and_switches_it_on(db, server, monkeypatch):
-    monkeypatch.setattr(sites, "AUTO_LINK_NEW_SITES", True)
+async def test_adding_a_site_installs_checks_and_switches_it_on(db, server):
     out = await api.add_site(SuwayomiAddIn(pkg="ext.pill"), db)
     (site,) = out["overview"]["sites"]
     assert (site["name"], site["enabled"], site["checking"]) == ("MangaPill (EN)", False, True)

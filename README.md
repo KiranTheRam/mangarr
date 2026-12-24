@@ -622,11 +622,10 @@ legitimate.
    Mangarr does not come with one. Extensions are programs that run in Suwayomi,
    so only add stores you trust.
 3. Search for a site and select **Add**.
-4. Turn on **Auto-link** for the site, and refreshing a series looks for it there
-   by title. Or link single series under **Edit sources** on the series page.
 
 Mangarr installs the extension, opens one page of a chapter to check that the
-site can be read, and switches it on if so. Your sites are listed with the result:
+site can be read, and switches it on if so. From then on, refreshing a series also
+looks for it there. Your sites are listed with the result:
 
 | Status | What to do |
 | ------ | ---------- |
@@ -639,9 +638,11 @@ A site that fails its first check stays off until a later check succeeds, or
 until you switch it on yourself. Sites are checked when you add them and when you
 ask, not on a schedule.
 
-Auto-link is off at first because a title is not always enough. Two series can
-share one, and a side story is sometimes listed under the main series' name, so
-look over the links it makes.
+**Auto-link** is on for new sites. It compares the title, and then the authors the
+site names with those on MangaUpdates or AniList. If the site names none, it links
+only the best known series of that title. Anything else is left for you to link under
+**Edit sources** on the series page. It can still pick a side story by the same
+author that shares the title, so give its links a look. You can switch it off per site.
 
 ### Advanced: Suwayomi
 
