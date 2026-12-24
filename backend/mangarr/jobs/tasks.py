@@ -86,6 +86,7 @@ from ..titles import (
     metadata_title_queries,
     metadata_titles,
     pick_title,
+    closest_match,
     plausible_title_match,
     set_display_title,
     source_title_key,
@@ -367,7 +368,6 @@ async def link_sources(
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
     known_titles = metadata_titles(series)
-    wanted = {key for title in titles if (key := source_title_key(title))}
     for src in registry.enabled_direct_sources(values):
         if src.name in linked or not getattr(src, "auto_link", True):
             continue
@@ -393,15 +393,10 @@ async def link_sources(
             searched = True
             health.record_success(src.name)
             candidates = [c for c in candidates if not is_other_edition(c.title, known_titles)]
-            for cand in candidates:
-                cand_titles = {key for t in [cand.title, *cand.alt_titles] if (key := source_title_key(t))}
-                if wanted & cand_titles:
-                    match = cand
-                    break
+            match = closest_match(candidates, titles)
             if match is None and candidates:
                 # fall back to the top result only when its title plausibly IS
-                # this series (spacing variants etc.) — a bare shared prefix
-                # must not link "Berserk" to "Berserk of Gluttony"
+                # this series (spacing variants etc.)
                 top = candidates[0]
                 if plausible_title_match(top.title, query):
                     match = top

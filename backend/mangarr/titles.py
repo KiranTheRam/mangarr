@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+import unicodedata
+from collections.abc import Iterable, Sequence
 
 from .filename import BRACKET_GROUPS
 from .util import normalize_title, sanitize_filename
@@ -12,6 +13,8 @@ _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
 _KANA_RE = re.compile(r"[\u3040-\u30ff]")
 _HANGUL_RE = re.compile(r"[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
+# any letter outside the Latin blocks
+_OTHER_SCRIPT_RE = re.compile(r"[^\W\d_\u0000-\u024f\u1e00-\u1eff]")
 _ENGLISH_WORDS = {
     "a",
     "about",
@@ -90,12 +93,13 @@ def split_alt_titles(raw: str | None) -> list[str]:
 
 
 def source_title_key(title: str) -> str:
-    """Use exact text for titles written without ASCII letters.
+    """Use exact text for titles that hold letters of another script.
 
-    The loose normalizer can reduce a title such as a Korean alias to a
-    digit shared by unrelated series.
+    The loose normalizer drops those letters, which can leave what another
+    series is called: a digit of a Korean alias, or "Another" of
+    "フルーツバスケットanother".
     """
-    if not _LATIN_RE.search(title) and any(char.isalpha() for char in title):
+    if _OTHER_SCRIPT_RE.search(unicodedata.normalize("NFKC", title)):
         return " ".join(title.casefold().split())
     return normalize_title(title)
 
@@ -228,17 +232,16 @@ def plausible_title_match(candidate: str, query: str) -> bool:
     the fallback when no known alt title matched exactly.
 
     Spacing/punctuation variants ("Kagura Bachi" vs "Kagurabachi") count as
-    equal; beyond that one title may only extend the other by a little —
-    a bare prefix match must not link "Berserk" to "Berserk of Gluttony",
-    which is a different series that merely shares the opening word."""
+    equal, and so does a title the site cut short ("The Lost Canva..."). A
+    longer title is another series, however little it adds: "Berserk of
+    Gluttony" is not "Berserk", nor is "Tokyo Ghoul:re" "Tokyo Ghoul"."""
     nc = source_title_key(candidate).replace(" ", "")
     nq = source_title_key(query).replace(" ", "")
     if not nc or len(nq) < 4 or not (nc.isascii() and nq.isascii()):
         return False
-    if nc == nq:
-        return True
-    shorter, longer = sorted((nc, nq), key=len)
-    return longer.startswith(shorter) and len(shorter) / len(longer) >= 0.8
+    if candidate.rstrip().endswith(("...", "…")):
+        return nq.startswith(nc) and len(nc) / len(nq) >= 0.8
+    return nc == nq
 
 
 def title_queries(primary: str, alt_titles: list[str], limit: int = 6) -> list[str]:
@@ -273,6 +276,24 @@ def metadata_titles(series) -> list[str]:
 def metadata_title_queries(series, limit: int = 6) -> list[str]:
     titles = metadata_titles(series)
     return title_queries(titles[0], titles[1:], limit) if titles else []
+
+
+def closest_match(candidates: Sequence, titles: Sequence[str]):
+    """The search result that carries one of the series' titles, or None.
+    `titles` go from its main title to lesser aliases, and the result with the
+    best of them wins: aliases can include side stories, so a site may list
+    "Dr. Stone: 4D Science" ahead of "Dr. Stone"."""
+    ranks: dict[str, int] = {}
+    for title in titles:
+        if key := source_title_key(title):
+            ranks.setdefault(key, len(ranks))
+    best, best_rank = None, len(ranks)
+    for candidate in candidates:
+        rank = min((ranks.get(source_title_key(title), best_rank)
+                    for title in (candidate.title, *candidate.alt_titles)), default=best_rank)
+        if rank < best_rank:
+            best, best_rank = candidate, rank
+    return best
 
 
 def alternate_titles(title: str, candidates: list[str]) -> str:
