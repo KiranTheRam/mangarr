@@ -2,6 +2,7 @@ import httpx
 import pytest
 import respx
 
+from mangarr import USER_AGENT
 from mangarr.sources import health
 from mangarr.sources.base import SourceVolume
 from mangarr.automation import select_group_variants
@@ -258,8 +259,25 @@ async def test_reader_order_uses_numeric_indices_and_rejects_broken_sequences():
 
 
 @respx.mock
-async def test_being_refused_is_reported_as_the_sites_choice():
+async def test_api_and_images_use_httpx_default_without_changing_shared_client():
+    search = respx.get(SEARCH_URL).respond(json={"hits": []})
+    image = respx.get(f"{CDN_URL}/page.avif").respond(content=b"image")
+    source = AtsumaruSource()
+    async with source._client, httpx.AsyncClient(headers={"User-Agent": USER_AGENT}) as downloader:
+        await source.search_series("One Piece")
+        await source.download_page(downloader, f"{CDN_URL}/page.avif")
+        assert downloader.headers["User-Agent"] == USER_AGENT
+    for route in (search, image):
+        headers = route.calls.last.request.headers
+        assert headers["User-Agent"] == f"python-httpx/{httpx.__version__}"
+        assert headers["Referer"] == f"{SITE_URL}/"
+
+
+@respx.mock
+async def test_forbidden_reports_http_status_without_assuming_the_cause():
     respx.get(SEARCH_URL).respond(403)
-    with pytest.raises(httpx.HTTPStatusError) as caught:
-        await AtsumaruSource().search_series("Berserk")
-    assert health.describe(caught.value) == "refuses requests from Mangarr (HTTP 403)"
+    source = AtsumaruSource()
+    async with source._client:
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            await source.search_series("Berserk")
+    assert health.describe(caught.value) == "refused the request (HTTP 403)"
