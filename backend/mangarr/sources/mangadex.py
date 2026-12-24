@@ -226,6 +226,7 @@ class MangaDexSource(DirectSource):
             "/manga",
             params={
                 "title": query,
+                "includes[]": ["author", "artist"],
                 "limit": 10,
                 "contentRating[]": ["safe", "suggestive", "erotica"],
                 "order[relevance]": "desc",
@@ -240,6 +241,11 @@ class MangaDexSource(DirectSource):
                     external_id=manga["id"],
                     title=title,
                     alt_titles=alts,
+                    authors="\n".join(dict.fromkeys(
+                        name for rel in manga.get("relationships") or []
+                        if rel.get("type") in {"author", "artist"}
+                        and (name := (rel.get("attributes") or {}).get("name"))
+                    )),
                     url=f"https://mangadex.org/title/{manga['id']}",
                 )
             )

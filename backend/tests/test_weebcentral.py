@@ -53,3 +53,14 @@ async def test_list_chapters_converts_season_resets_to_one_based_overall_numbers
         (1.0, "S1A"), (2.0, "S1B"), (3.0, "S2A"), (4.0, "S2B"),
     ]
     await source._client.aclose()
+
+
+@respx.mock
+async def test_details_only_include_creator_links():
+    respx.get(f"{BASE_URL}/series/ABCD").respond(text="""
+      <h1>One Piece</h1>
+      <li><strong>Author(s):</strong><span><a>ODA Eiichiro</a></span></li>
+      <li><strong>Genre(s):</strong><span><a>Adventure</a></span></li>
+    """)
+    details = await WeebCentralSource().get_series_details("ABCD")
+    assert details.authors == "ODA Eiichiro"

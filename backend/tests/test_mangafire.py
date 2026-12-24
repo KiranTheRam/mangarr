@@ -324,3 +324,13 @@ async def test_signer_reports_a_missing_request_script():
     async with httpx.AsyncClient() as client:
         with pytest.raises(MangaFireTokenError, match="no MangaFire script signs requests"):
             await MangaFireSigner(BASE_URL).sign(client, f"{API_URL}/titles", {"keyword": "x"})
+
+
+@respx.mock
+async def test_series_details_credits():
+    respx.get(f"{API_URL}/titles/z2ol").respond(json={"data": {
+        "title": "One Piece", "authors": [{"name": "Oda Eiichirou"}],
+        "artists": [{"name": "Oda Eiichirou"}, {"name": "Artist"}],
+    }})
+    source = MangaFireSource(signer=StubSigner())
+    assert (await source.get_series_details("z2ol")).authors == "Oda Eiichirou\nArtist"

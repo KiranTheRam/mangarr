@@ -110,6 +110,13 @@ def split_author_suffix(title: str, authors: list[str] | None = None) -> str:
     return title
 
 
+def _without_aside(title: str) -> str:
+    """Like split_author_suffix, but also for "Orange (Ke Xin)", which a search
+    record gives no proof for."""
+    match = _AUTHOR_SUFFIX_RE.match(title)
+    return match["title"] if match and not _NOT_AUTHOR_RE.search(match["author"]) else title
+
+
 class MangaUpdatesProvider(MetadataProvider):
     name = "mangaupdates"
 
@@ -117,6 +124,7 @@ class MangaUpdatesProvider(MetadataProvider):
         self._client = client or httpx.AsyncClient(
             headers={"User-Agent": USER_AGENT}, timeout=30
         )
+        self._author_cache: dict[int, tuple[float, list[str]]] = {}
         self._release_cache: dict[int, tuple[float, ReleaseData]] = {}
 
     async def _request(self, method: str, path: str, **kwargs) -> dict:
@@ -134,10 +142,11 @@ class MangaUpdatesProvider(MetadataProvider):
         description = _MD_LINK_RE.sub(r"\1", description)
         latest = record.get("latest_chapter")
         listed_title = record.get("title") or "Unknown"
-        title = split_author_suffix(listed_title, [
+        authors = [
             author["name"] for author in (record.get("authors") or [])
             if isinstance(author, dict) and author.get("name")
-        ])
+        ]
+        title = split_author_suffix(listed_title, authors)
         return SeriesMetadata(
             provider=self.name,
             provider_id=str(record["series_id"]),
@@ -151,6 +160,11 @@ class MangaUpdatesProvider(MetadataProvider):
             year=year,
             cover_url=image.get("original") or image.get("thumb") or "",
             genres=[g["genre"] for g in (record.get("genres") or []) if g.get("genre")],
+            authors=list(dict.fromkeys(authors)),
+            mangaupdates_author_ids=list(dict.fromkeys(
+                a["author_id"] for a in record.get("authors") or []
+                if isinstance(a, dict) and isinstance(a.get("author_id"), int)
+            )),
             total_chapters=int(latest) if latest else None,
             total_volumes=parse_total_volumes(record.get("status")),
         )
@@ -178,6 +192,45 @@ class MangaUpdatesProvider(MetadataProvider):
             source_title_key(title) for title in (meta.title, *meta.alt_titles)
         })
         return results[:limit]
+
+    async def author_names(self, author_id: int) -> list[str]:
+        """Load alternate spellings only after a mismatch, once per author per day."""
+        cached = self._author_cache.get(author_id)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+        try:
+            record = await self._request("GET", f"/authors/{author_id}")
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            record = {}
+        names = [entry["name"] for entry in [record, *(record.get("associated") or [])]
+                 if isinstance(entry, dict) and isinstance(entry.get("name"), str)]
+        if len(self._author_cache) >= 2048:
+            self._author_cache.pop(next(iter(self._author_cache)))
+        self._author_cache[author_id] = time.monotonic() + 86400, names
+        return names
+
+    async def is_best_known(self, title: str, series_id: int | None, *, require_unique: bool = False) -> bool:
+        """Whether no other series called `title` has more votes than this one,
+        so that a site naming no author most likely means this one."""
+        wanted = source_title_key(title)
+        votes: dict[int, int] = {}
+        # Relevance lists equal titles by name, which can push a famous one off
+        # the page. Ordered by rating, that one is near the top.
+        for order in ({}, {"orderby": "rating"}):
+            data = await self._request("POST", "/series/search", json={
+                "search": title, "perpage": SEARCH_PAGE_SIZE, "filter_types": _SECONDARY_TYPES, **order,
+            })
+            for item in data.get("results") or []:
+                record = item["record"]
+                names = (_without_aside(record.get("title") or ""), _without_aside(item.get("hit_title") or ""))
+                if wanted in {source_title_key(name) for name in names}:
+                    votes[int(record["series_id"])] = int(record.get("rating_votes") or 0)
+        ours = votes.pop(series_id, -1) if series_id is not None else -1
+        if require_unique:
+            return ours >= 0 and not votes
+        return all(theirs < ours for theirs in votes.values())
 
     async def get_series(self, provider_id: str) -> SeriesMetadata | None:
         try:

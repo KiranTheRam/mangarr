@@ -1,5 +1,8 @@
 """Runtime-editable settings stored in the Settings table."""
 
+import asyncio
+from weakref import WeakKeyDictionary
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +45,11 @@ DEFAULTS: dict[str, str] = {
     "mangadex_password": "",
     "mangadex_language": "en",
     "torznab_indexers": "[]",
+    # Prowlarr: its indexers are copied from it (see sources/prowlarr.py)
+    "prowlarr_url": "",
+    "prowlarr_api_key": "",
+    "prowlarr_indexers": "[]",
+    "prowlarr_sync": "{}",
     "torrent_query_templates": "{series}",
     "torrent_monitor_enabled": "false",
     # qBittorrent
@@ -92,6 +100,14 @@ DEFAULTS: dict[str, str] = {
     # including signing, discovery, metadata, manifests, and image bytes.
     **{f"source_{name}_proxy_mode": "inherit" for name in SOURCE_PROXY_NAMES},
     **{f"source_{name}_proxy_url": "" for name in SOURCE_PROXY_NAMES},
+    # Suwayomi-Server: extension sources the user picked from it, as JSON
+    # [{"id", "name", "enabled", "auto_link"}]. Each acts as its own source
+    # named suwayomi:<id> (see sources/suwayomi.py).
+    "suwayomi_url": "",
+    "suwayomi_auth": "none",
+    "suwayomi_username": "",
+    "suwayomi_password": "",
+    "suwayomi_sources": "[]",
     # Jobs
     "monitor_interval_minutes": "60",
     # Finished series whose monitored chapters are all on disk: "keep"
@@ -120,9 +136,15 @@ DEFAULTS: dict[str, str] = {
     "kavita_library_map": "",
 }
 
+# Saved at once by their own endpoints (api/suwayomi.py and api/prowlarr.py),
+# so PUT /settings leaves them alone. A settings form is submitted whole, and
+# one opened earlier would undo what was connected, added or removed since.
+MANAGED_KEYS = frozenset(key for key in DEFAULTS if key.startswith(("suwayomi_", "prowlarr_")))
+
 SECRET_KEYS = {
     "mangadex_client_secret", "mangadex_password", "qbittorrent_password",
-    "webhook_secret", "kavita_api_key", "download_proxy_url",
+    "webhook_secret", "kavita_api_key", "download_proxy_url", "suwayomi_password",
+    "prowlarr_api_key",
     *{f"source_{name}_proxy_url" for name in SOURCE_PROXY_NAMES},
 }
 
@@ -230,12 +252,27 @@ def validate(values: dict[str, str]) -> None:
         )
 
     from .kavita import validate_settings as validate_kavita
+    from .sources.suwayomi import validate_settings as validate_suwayomi
+
+    validate_suwayomi(values)
 
     validate_kavita(values)
 
 
+_locks: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def editing() -> asyncio.Lock:
+    """Hold this while changing a setting based on its saved value, such as
+    one entry of a JSON list, so that two changes at once are both kept."""
+    return _locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+
+
 async def get_all(session: AsyncSession) -> dict[str, str]:
-    rows = (await session.execute(select(Setting))).scalars().all()
+    # rows this session read before may have been changed by another one
+    rows = (await session.scalars(
+        select(Setting).execution_options(populate_existing=True)
+    )).all()
     values = dict(DEFAULTS)
     values.update({r.key: r.value for r in rows if r.key in DEFAULTS})
     return values

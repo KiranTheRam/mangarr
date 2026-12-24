@@ -90,6 +90,20 @@ class WeebCentralSource(DirectSource):
             )
         return results
 
+    async def get_series_details(self, external_id: str) -> SourceSeries:
+        if not re.fullmatch(r"[A-Z0-9]+", external_id):
+            raise ValueError("Invalid WeebCentral series ID")
+        url = f"{BASE_URL}/series/{external_id}"
+        soup = await self._get_html(url)
+        authors = [
+            link.get_text(" ", strip=True) for label in soup.select("li > strong")
+            if label.get_text(strip=True).lower().startswith(("author", "artist"))
+            for link in label.parent.select("a")
+        ]
+        title = soup.select_one("h1")
+        return SourceSeries(self.name, external_id, title.get_text(strip=True) if title else "",
+                            url=url, authors="\n".join(authors))
+
     @staticmethod
     def _chapter_label(link) -> str:
         """The chapter title lives in a leaf <span> inside the link; the link

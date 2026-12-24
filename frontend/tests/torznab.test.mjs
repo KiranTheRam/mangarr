@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createServer } from "vite";
 
 const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
 after(() => server.close());
 const { TorznabSettings } = await server.ssrLoadModule("/src/pages/Settings.tsx");
-const render = (form) => renderToStaticMarkup(createElement(TorznabSettings, { form, setForm() {} }));
+const render = (form) => renderToStaticMarkup(createElement(
+  QueryClientProvider, { client: new QueryClient() }, createElement(TorznabSettings, { form, setForm() {} })));
 
 test("Torznab starts optional and scheduled torrent fallback is off", () => {
   const html = render({ torznab_indexers: "[]", torrent_query_templates: "{series}" });

@@ -2,7 +2,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -10,6 +10,7 @@ from ..db import session_scope
 from .. import settings_service
 from ..import_lists import sync_all_lists
 from ..models import utcnow
+from ..sources import prowlarr
 from .report import TaskReport
 from .tasks import expire_recycled_chapters, monitor_all, process_direct_queue, recover_interrupted_downloads, sync_qbittorrent
 
@@ -55,11 +56,13 @@ async def _run(name: str, task: Task) -> None:
         run.finished_at = utcnow()
 
 
-def _add(name: str, task: Task, **interval: int) -> None:
+def _add(name: str, task: Task, *, first_after: timedelta | None = None, **interval: int) -> None:
+    """Repeat a task, first after one interval or after `first_after`."""
     _runs[name] = Run()
     scheduler.add_job(
         _run, "interval", args=[name, task], name=name,
         id=name, max_instances=1, coalesce=True, **interval,
+        **({"next_run_time": utcnow() + first_after} if first_after else {}),
     )
 
 
@@ -107,6 +110,8 @@ async def start() -> None:
     _add("import_lists", sync_all_lists, hours=list_hours)
     _add("volume_recovery", expire_recycled_chapters, hours=24)
     _add("series_deletions", resume_pending_deletions, minutes=1)
+    # also soon after a start, or a server that is restarted daily never syncs
+    _add("prowlarr_sync", prowlarr.sync_daily, hours=24, first_after=timedelta(minutes=2))
     scheduler.start()
     log.info("Scheduler started (monitor every %d min)", interval)
 

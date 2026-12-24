@@ -1,5 +1,6 @@
 import { Icon, type IconName } from "./Icon";
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { nameSources } from "../sources";
 
 export function Toolbar({
   title,
@@ -76,7 +77,7 @@ export function Modal({
 export function ErrorNotice({ error, retry }: { error: unknown; retry?: () => void }) {
   if (!error) return null;
   return <div className="error-banner" role="alert">
-    {error instanceof Error ? error.message : "Request failed. Please try again."}
+    {error instanceof Error ? nameSources(error.message) : "Request failed. Please try again."}
     {retry && <button className="btn" style={{ marginLeft: 12 }} onClick={retry}>Retry</button>}
   </div>;
 }

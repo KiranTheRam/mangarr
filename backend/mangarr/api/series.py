@@ -115,12 +115,12 @@ def _content_source_names(values: dict[str, str]) -> list[str]:
     (metadata-only sources such as VIZ are never grabbed from)."""
     return [
         src.name for src in registry.enabled_direct_sources(values)
-        if src.name in settings_service.CONTENT_SOURCE_NAMES
+        if registry.serves_chapters(src.name)
     ]
 
 
 def _check_source_names(names: list[str], field: str) -> None:
-    unknown = [n for n in names if n not in settings_service.CONTENT_SOURCE_NAMES]
+    unknown = [n for n in names if not registry.serves_chapters(n)]
     if unknown:
         raise HTTPException(422, f"{field}: unknown source(s) {', '.join(unknown)}")
 
@@ -232,7 +232,7 @@ async def add_series(body: AddSeriesIn, session: AsyncSession = Depends(get_sess
     # link sources + fetch chapters in the background; "search now" adds queue
     # available missing chapters as soon as the library scan and metadata
     # refresh have run, instead of waiting for the next monitor interval.
-    start_refreshes([series.id], grab_missing=body.search_now)
+    start_refreshes([series.id], grab_missing=body.search_now, retry_sources=True)
     return await get_series(series.id, session)
 
 
@@ -671,10 +671,10 @@ async def refresh_series(
     if wait:
         # synchronous variant for flows that need the refreshed state next
         # (e.g. the volume-resync preview right after a refresh)
-        await refresh_series_full(series_id)
+        await refresh_series_full(series_id, retry_sources=True)
         return {"status": "refreshed"}
     REFRESHING.add(series_id)
-    asyncio.get_running_loop().create_task(refresh_series_full(series_id))
+    asyncio.get_running_loop().create_task(refresh_series_full(series_id, retry_sources=True))
     return {"status": "refreshing"}
 
 

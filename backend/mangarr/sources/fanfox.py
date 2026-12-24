@@ -128,6 +128,11 @@ class FanFoxSource(DirectSource):
             f"{BASE_URL}/manga/{external_id}/",
             cover_url=_cdn_url(cover.get("src", ""), "fmcdn.mfcdn.net") if cover else "",
             description=summary.get_text(" ", strip=True) if summary else "",
+            authors="\n".join(
+                link.get_text(" ", strip=True) for row in soup.select(".detail-info p")
+                if row.get_text(strip=True).lower().startswith(("author", "artist"))
+                for link in row.select("a")
+            ),
         )
 
     async def list_chapters(self, external_id: str) -> list[SourceChapter]:

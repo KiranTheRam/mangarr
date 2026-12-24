@@ -119,7 +119,7 @@ async def test_mangaplus_download_page_sends_viewer_token_and_decrypts():
 @respx.mock
 async def test_mangaplus_search_decodes_protobuf_catalog():
     src = MangaPlusSource(client=httpx.AsyncClient())
-    english = _pb_int(1, 100) + _pb_text(2, "One Piece") + _pb_int(7, 0)
+    english = _pb_int(1, 100) + _pb_text(2, "One Piece") + _pb_text(3, "Oda") + _pb_int(7, 0)
     spanish = _pb_int(1, 200) + _pb_text(2, "Otro") + _pb_int(7, 1)
     catalog = _pb_bytes(1, _pb_bytes(2, english) + _pb_bytes(2, spanish))
     respx.get(f"{MP_API}/title_list/allV2").respond(
@@ -128,6 +128,7 @@ async def test_mangaplus_search_decodes_protobuf_catalog():
 
     results = await src.search_series("one piece")
 
+    assert results[0].authors == "Oda"
     assert [(item.external_id, item.title) for item in results] == [
         ("100", "One Piece")
     ]
@@ -152,7 +153,7 @@ async def test_asura_search():
                 {
                     "slug": "trash-of-the-counts-family",
                     "title": "Trash of the Count's Family",
-                    "alt_titles": ["A", "B"],
+                    "alt_titles": ["A", "B"], "author": "Writer", "artist": "Artist",
                     "public_url": "/comics/trash-of-the-counts-family-30e93729",
                 }
             ]
@@ -161,6 +162,7 @@ async def test_asura_search():
     results = await src.search_series("trash")
     assert len(results) == 1
     assert results[0].external_id == "trash-of-the-counts-family-30e93729"
+    assert results[0].authors == "Writer\nArtist"
     assert results[0].alt_titles == ["A", "B"]
 
 

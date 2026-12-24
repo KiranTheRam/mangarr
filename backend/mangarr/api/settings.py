@@ -13,6 +13,7 @@ from ..schemas import (
     QbtTestIn,
     WebhookTestIn,
 )
+from ..sources import prowlarr, suwayomi
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -24,6 +25,8 @@ SECRET_DESTINATIONS = {
     "webhook_secret": ("webhook_url",),
     "kavita_api_key": ("kavita_url",),
     "qbittorrent_password": ("qbittorrent_url", "qbittorrent_username"),
+    "suwayomi_password": ("suwayomi_url", "suwayomi_username"),
+    "prowlarr_api_key": ("prowlarr_url",),
 }
 
 
@@ -49,14 +52,25 @@ async def get_settings(session: AsyncSession = Depends(get_session)) -> dict[str
 async def update_settings(
     body: dict[str, str], session: AsyncSession = Depends(get_session)
 ) -> dict[str, str]:
+    """Save settings; keys left out keep their value. Keys of Suwayomi and
+    Prowlarr are ignored here: those have their own endpoints."""
+    async with settings_service.editing():
+        return await _update_settings(body, session)
+
+
+async def _update_settings(body: dict[str, str], session: AsyncSession) -> dict[str, str]:
     # ignore masked secrets that the user did not change
-    to_save = {k: v for k, v in body.items() if v != MASK}
+    to_save = {k: v for k, v in body.items()
+               if v != MASK and k not in settings_service.MANAGED_KEYS}
     try:
         current = await settings_service.get_all(session)
         if "torznab_indexers" in to_save:
             from ..sources.torznab import restore_keys
 
-            to_save["torznab_indexers"] = restore_keys(to_save["torznab_indexers"], current["torznab_indexers"])
+            to_save["torznab_indexers"] = restore_keys(
+                prowlarr.without_adopted(to_save["torznab_indexers"], current), current["torznab_indexers"])
+        if "source_priority" in to_save:
+            to_save["source_priority"] = suwayomi.merge_priority(to_save["source_priority"], current)
         merged = {**current, **to_save}
         for key, fields in SECRET_DESTINATIONS.items():
             if current.get(key) and key not in to_save:

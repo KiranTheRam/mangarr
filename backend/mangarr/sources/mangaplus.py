@@ -99,6 +99,7 @@ class MangaPlusSource(DirectSource):
                         source_name=self.name,
                         external_id=str(title_id),
                         title=name,
+                        authors=title.get("author") or "",
                         url=f"https://mangaplus.shueisha.co.jp/titles/{title_id}",
                     )
                 )

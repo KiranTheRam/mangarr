@@ -199,6 +199,7 @@ class ToonilySource(DirectSource):
                     break
                 if details:
                     result.alt_titles = details.alt_titles
+                    result.authors = details.authors
             if any(
                 source_title_key(alias) == wanted
                 for result in results.values()
@@ -247,6 +248,9 @@ class ToonilySource(DirectSource):
         return SourceSeries(
             self.name, external_id, title, f"{BASE_URL}/serie/{external_id}/",
             alt_titles=alt_titles,
+            authors="\n".join(el.get_text(" ", strip=True) for el in soup.select(
+                ".author-content a, .artist-content a"
+            )),
         )
 
     async def list_chapters(self, external_id: str) -> list[SourceChapter]:

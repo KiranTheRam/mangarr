@@ -1,4 +1,7 @@
-from mangarr.titles import english_title, plausible_title_match, title_queries
+import pytest
+
+from mangarr.sources.base import SourceSeries
+from mangarr.titles import closest_match, english_title, plausible_title_match, source_title_key, title_queries
 
 
 def test_english_title_prefers_query_match():
@@ -66,10 +69,46 @@ class TestPlausibleTitleMatch:
         assert not plausible_title_match("Berserk of Gluttony", "Berserk")
         assert not plausible_title_match("Monster Musume no Iru Nichijou", "Monster")
 
-    def test_small_suffix_still_matches(self):
+    def test_a_sequel_named_by_a_small_suffix_does_not_match(self):
+        # found live: each of these was linked in place of the first series
+        assert not plausible_title_match("Toukyou Ghoul:re", "Toukyou Ghoul")
+        assert not plausible_title_match("Full Metal Alchemist2", "Full Metal Alchemist")
+        assert not plausible_title_match("Toukyou Ghoul", "Toukyou Ghoul:re")
+
+    def test_a_title_the_site_cut_short_matches(self):
+        assert plausible_title_match("Saint Seiya - The Lost Canva...", "Saint Seiya: The Lost Canvas")
+        assert not plausible_title_match("Saint Seiya...", "Saint Seiya: The Lost Canvas")
+
+    def test_punctuation_still_matches(self):
         assert plausible_title_match("Dandadan!", "Dandadan")
 
     def test_short_or_empty_queries_never_match(self):
         assert not plausible_title_match("One", "One")  # < 4 normalized chars
         assert not plausible_title_match("Anything", "")
         assert not plausible_title_match("Anything", "×××")  # normalizes empty-ish
+
+
+@pytest.mark.parametrize("title, other", [
+    ("フルーツバスケットanother", "Another"), ("ギヴン　10th mix", "10th Mix"), ("나 혼자만 레벨업 2", "2"),
+    ("Тетрадь X", "X"),
+])
+def test_part_of_a_title_in_another_script_is_not_a_title(title, other):
+    assert source_title_key(title) != source_title_key(other)
+    assert source_title_key(title) == source_title_key(f" {title} ".replace(" ", "  "))
+
+
+def test_accents_are_no_other_script():
+    assert source_title_key("Pokémon: Adventures") == source_title_key("pokémon adventures")
+    assert source_title_key("SPY×FAMILY") == "spyxfamily"
+
+
+def test_the_main_title_wins_over_an_alias_listed_earlier():
+    def series(id, title, *aliases):
+        return SourceSeries("x", id, title, alt_titles=list(aliases))
+
+    titles = ["Dr. Stone", "Doctor Stone", "Dr. Stone: 4D Science"]
+    found = [series("dj", "Dr. Stone dj - Hi"), series("4d", "Dr. STONE: 4D Science"), series("main", "Dr. STONE")]
+    assert closest_match(found, titles).external_id == "main"
+    assert closest_match(found[:2], titles).external_id == "4d"  # an alias still counts
+    assert closest_match([series("a", "Senku", "Doctor Stone"), *found[:2]], titles).external_id == "a"
+    assert closest_match(found[:1], titles) is None

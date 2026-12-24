@@ -20,6 +20,7 @@ from sqlalchemy import and_, func, or_, select, update as sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import kavita, notifications, settings_service
+from ..authors import same_author
 from ..automation import (
     FINISHED_SERIES_MODES,
     MERGED_FILE_SOURCE,
@@ -76,14 +77,20 @@ from ..models import (
     SeriesStatus,
 )
 from ..sources import health, registry
-from ..sources.base import DirectSource, SourceChapter, SourceVolume, is_volume_release, list_releases
+from ..sources.base import (
+    DirectSource, SourceChapter, SourceSeries, SourceVolume, background_check, is_volume_release,
+    list_releases,
+)
 from ..titles import (
     alternate_titles,
     compute_title_variants,
+    weak_synopsis_match,
+    incompatible_story,
     is_other_edition,
     metadata_title_queries,
     metadata_titles,
     pick_title,
+    closest_match,
     plausible_title_match,
     set_display_title,
     source_title_key,
@@ -169,6 +176,13 @@ class SourceCoolingDown(RuntimeError):
 
 def _source_cooling_down(name: str) -> bool:
     return time.monotonic() < _source_retry_at.get(name, 0.0)
+
+
+def end_cooldowns(prefix: str = "") -> None:
+    """Let the next call ask sources again that are cooling down (those whose
+    name starts with `prefix`). One that is still down cools down again."""
+    for name in [name for name in _source_retry_at if name.startswith(prefix)]:
+        del _source_retry_at[name]
 
 
 def _note_source_failure(name: str, exc: BaseException) -> None:
@@ -270,7 +284,12 @@ async def refresh_series_metadata(session: AsyncSession, series: Series) -> None
         series.genres = ",".join(meta.genres)
         series.total_chapters = meta.total_chapters
         series.total_volumes = meta.total_volumes
+    # each provider romanizes names its own way, so keep both spellings
+    series.authors = "\n".join(dict.fromkeys(
+        name for found in (meta, mu_meta) if found is not None for name in found.authors
+    )) or series.authors or ""
     if mu_meta is not None:
+        series.mangaupdates_author_ids = mu_meta.mangaupdates_author_ids
         # progress data: MangaUpdates wins whenever it knows more
         if mu_meta.status != "unknown":
             series.status = SeriesStatus(mu_meta.status)
@@ -345,23 +364,97 @@ LINK_RETRY_AFTER_SECONDS = 24 * 3600.0
 _link_retry_at: dict[tuple[int, str], float] = {}
 
 
+MAX_AUTHOR_CHECKS = 3  # per search; each one makes the source load a page
+
+
+class _MetadataUnavailable(Exception):
+    """A failed verification should not put the download source on cooldown."""
+
+
+async def _match_candidates(
+    src: DirectSource, series: Series, candidates: list[SourceSeries], titles: list[str],
+    query: str, refused: set[str], best_known: dict[tuple[str, bool], bool],
+) -> SourceSeries | None:
+    """Prefer verified authors over uncredited matches, even on the same page."""
+    uncredited = []
+    known = metadata_titles(series)
+    for _ in range(MAX_AUTHOR_CHECKS):
+        candidates = [c for c in candidates if c.external_id not in refused]
+        match = closest_match(candidates, titles)
+        if match is None and candidates and plausible_title_match(candidates[0].title, query):
+            match = candidates[0]
+        if match is None:
+            break
+        refused.add(match.external_id)
+        details = match
+        check = getattr(src, "checks_authors", False)
+        if check and series.authors is not None and not match.authors:
+            details = await src.get_series_details(match.external_id) or match
+        # A search card can truncate the very suffix that distinguishes a
+        # side story. Recheck the full title before trusting the creator.
+        if match.title.rstrip().endswith(("...", "…")) and details.title:
+            if not any(
+                plausible_title_match(details.title, title)
+                or source_title_key(details.title) == source_title_key(title)
+                for title in known
+            ):
+                continue
+        if incompatible_story(known, match.title, details.description):
+            continue
+        if not check or series.authors is None:
+            return match
+        same = same_author(series.authors.splitlines(), details.authors)
+        if same:
+            return match
+        if same is None:
+            uncredited.append((match, weak_synopsis_match(match.title, series.description, details.description)))
+            continue
+        # Only mismatches need the more expensive author-profile requests.
+        try:
+            for author_id in (series.mangaupdates_author_ids or [])[:6]:
+                if same_author(await mangaupdates.author_names(author_id), details.authors):
+                    return match
+        except Exception as exc:
+            raise _MetadataUnavailable from exc
+        log.info("Not linking %r to %s:%s: it is by %r",
+                 series.title, src.name, match.external_id, details.authors)
+    for match, unique in uncredited:
+        key = (source_title_key(match.title), unique)
+        if key not in best_known:
+            try:
+                best_known[key] = await mangaupdates.is_best_known(
+                    match.title, series.mangaupdates_id, require_unique=unique,
+                )
+            except Exception as exc:
+                raise _MetadataUnavailable from exc
+        if best_known[key]:
+            return match
+    return None
+
+
 async def link_sources(
     session: AsyncSession, series: Series, values: dict[str, str],
     respect_backoff: bool = False,
 ) -> None:
     """Auto-match the series on every enabled direct source it isn't linked to.
 
+    Sources that name authors must agree on them. Where nobody is named, the
+    title only counts if this is the best known series that has it.
+
     `respect_backoff=True` (the scheduled monitor) skips sources that recently
     yielded no match; user-driven refreshes pass False to always retry. A
-    source that just failed transiently is skipped either way (see
-    SOURCE_COOLDOWN_SECONDS)."""
+    source that just failed transiently is skipped either way, unless the
+    refresh ended its cooldown first (see refresh_series_full)."""
     linked = {sl.source_name for sl in series.source_links}
     titles = _titles_of(series)
     known_titles = metadata_titles(series)
-    wanted = {key for title in titles if (key := source_title_key(title))}
+    best_known: dict[tuple[str, bool], bool] = {}
     for src in registry.enabled_direct_sources(values):
-        if src.name in linked:
+        if src.name in linked or not getattr(src, "auto_link", True):
             continue
+        if (getattr(src, "checks_authors", False) and series.authors is None
+                and (series.mangaupdates_id or series.anilist_id)):
+            continue  # until the metadata has been read
         backoff_key = (series.id, src.name)
         if respect_backoff and time.monotonic() < _link_retry_at.get(backoff_key, 0.0):
             continue
@@ -370,12 +463,19 @@ async def link_sources(
         match = None
         searched = False
         failure: Exception | None = None
+        refused: set[str] = set()
         # try each known title variant until the source yields a match
         for query in titles[:4]:
             if not source_title_key(query):
                 continue
             try:
                 candidates = await src.search_series(query)
+                candidates = [c for c in candidates if not is_other_edition(c.title, known_titles)]
+                match = await _match_candidates(src, series, candidates, titles, query, refused, best_known)
+            except _MetadataUnavailable as exc:
+                failure = exc.__cause__
+                log.warning("could not verify %r on %s: %s", series.title, src.name, failure)
+                break
             except Exception as exc:
                 log.warning("source %s search failed for %r: %s", src.name, query, exc)
                 _note_source_failure(src.name, exc)
@@ -383,19 +483,6 @@ async def link_sources(
                 break
             searched = True
             health.record_success(src.name)
-            candidates = [c for c in candidates if not is_other_edition(c.title, known_titles)]
-            for cand in candidates:
-                cand_titles = {key for t in [cand.title, *cand.alt_titles] if (key := source_title_key(t))}
-                if wanted & cand_titles:
-                    match = cand
-                    break
-            if match is None and candidates:
-                # fall back to the top result only when its title plausibly IS
-                # this series (spacing variants etc.) — a bare shared prefix
-                # must not link "Berserk" to "Berserk of Gluttony"
-                top = candidates[0]
-                if plausible_title_match(top.title, query):
-                    match = top
             if match:
                 break
         if failure is not None:
@@ -432,7 +519,7 @@ def _unconfirmed_volume(series: Series, volume: int | None, source: str) -> bool
     """A community label beyond a paused/closed series' published run may
     mean 'next volume'. Leave the chapter available independently."""
     return (
-        source in {"mangadex", "mangaupdates", "disk-inferred"}
+        (source in {"mangadex", "mangaupdates", "disk-inferred"} or source.startswith("suwayomi:"))
         and series.status in (SeriesStatus.HIATUS, SeriesStatus.FINISHED, SeriesStatus.CANCELLED)
         and bool(series.total_volumes) and volume is not None
         and volume > series.total_volumes
@@ -930,10 +1017,15 @@ async def try_acquire_series_lock(series_id: int) -> asyncio.Lock | None:
 
 async def refresh_series_full(
     series_id: int, grab_missing: bool = False, only_monitored: bool = False,
-    *, force_scan: bool = False,
+    *, force_scan: bool = False, retry_sources: bool = False,
 ) -> None:
+    """`retry_sources` is for a refresh the user starts for one series: they
+    expect every source to be asked, even one that failed moments ago. Bulk
+    refreshes leave it off, as they would wait for a dead source every time."""
     REFRESHING.add(series_id)
     lock = await acquire_series_lock(series_id)
+    if retry_sources:
+        end_cooldowns()
     try:
         async with session_scope() as session:
             series = await _load_series(session, series_id)
@@ -1116,7 +1208,7 @@ def enqueue_volume(
     if prefer:
         for ch in series.chapters:
             if (not confirmed_volume(ch, book.number) or not ch.downloaded or not ch.file_path
-                    or ch.file_source not in registry.DIRECT_SOURCES or not ch.monitored):
+                    or not registry.is_direct_source(ch.file_source) or not ch.monitored):
                 continue
             try:
                 originals[str(ch.id)] = [ch.number, ch.file_path, list(archive_version(Path(ch.file_path).lstat()))]
@@ -1362,13 +1454,13 @@ async def _run_direct_download(session: AsyncSession, dl: Download) -> None:
     values = await registry.apply_settings(session)
     series = await _load_series(session, dl.series_id) if dl.series_id else None
     chapter = await session.get(Chapter, dl.chapter_id) if dl.chapter_id else None
-    source = registry.DIRECT_SOURCES.get(source_name)
+    source = registry.configured_direct_sources(values).get(source_name)
     if series is None or chapter is None or chapter.excluded or source is None:
         dl.status = DownloadStatus.FAILED
         dl.error = "series/chapter/source no longer exists or chapter is excluded"
         await session.commit()
         return
-    if values.get(f"source_{source_name}_enabled") != "true":
+    if not registry.is_source_enabled(values, source_name):
         dl.status = DownloadStatus.FAILED
         dl.error = f"{SOURCE_DISABLED}; enable it before retrying"
         await session.commit()
@@ -1845,7 +1937,7 @@ async def _install_direct_volume(
             Download.status.in_(ACTIVE_DOWNLOAD_STATUSES),
         )))
         candidates = [ch for ch in overlaps if ch.id not in busy and ch.monitored
-                      and ch.file_source in registry.DIRECT_SOURCES and str(ch.id) in originals]
+                      and registry.is_direct_source(ch.file_source) and str(ch.id) in originals]
         if candidates:
             moves = await run_file_work(
                 volume_recovery.plan_recycling, staged, dest, candidates, originals,
@@ -1901,7 +1993,7 @@ async def _install_direct_download(
     replaced_source = chapter.file_source
     discard_replaced = bool(
         replaced and replaced != str(dest)
-        and replaced_source in registry.DIRECT_SOURCES
+        and registry.is_direct_source(replaced_source)
     )
     replaced_version = None
     if discard_replaced:
@@ -2364,8 +2456,7 @@ async def _claim_duplicate_fallback(
         .execution_options(synchronize_session=False)
     )
     if result.rowcount == 1:
-        enabled = await settings_service.get(session, f"source_{link.source_name}_enabled")
-        if enabled == "true":
+        if registry.is_source_enabled(await settings_service.get_all(session), link.source_name):
             return True
     await session.rollback()
     return False
@@ -2441,7 +2532,8 @@ async def grab_missing_chapters(
     upgrades = {
         number: chapter
         for number, chapter in upgrade_candidates(
-            series, series.chapters, source_order, registry.DIRECT_SOURCES,
+            series, series.chapters, source_order,
+            {c.file_source for c in series.chapters if registry.is_direct_source(c.file_source)},
             skip_ids=active_chapters,
         ).items()
         if number not in excluded
@@ -2808,8 +2900,13 @@ async def expire_recycled_chapters() -> None:
 
 async def monitor_all() -> TaskReport:
     """Refresh monitored series and grab missing monitored chapters."""
-    with collect_source_errors() as source_errors:
-        report = await _monitor_pass()
+    token = background_check.set(True)
+    try:
+        with collect_source_errors() as source_errors:
+            report = await _monitor_pass()
+    finally:
+        background_check.reset(token)
+    source_errors -= health.not_started()
     if source_errors:
         report.outcome = "warning"
         report.detail += f". Errors from {', '.join(sorted(source_errors))}"

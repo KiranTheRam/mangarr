@@ -22,11 +22,15 @@ class SourceFailure:
 
 
 _failures: dict[str, SourceFailure] = {}
+# Asked, but behind an optional service the user has not started.
+_not_started: set[str] = set()
 
 
 def describe(exc: BaseException) -> str:
     """A short reason fit for the UI. Exception text is never used: it can
     carry signed URLs or credentials."""
+    if reason := getattr(exc, "public_reason", ""):
+        return reason
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if status in (401, 403):
         return f"refused the request (HTTP {status})"
@@ -42,6 +46,10 @@ def describe(exc: BaseException) -> str:
 
 
 def record_failure(name: str, exc: BaseException) -> None:
+    if getattr(exc, "not_a_failure", False):
+        _not_started.add(name)
+        return
+    _not_started.discard(name)
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if status in (404, 410):
         return  # that one title is gone; the source itself is fine
@@ -52,6 +60,20 @@ def record_failure(name: str, exc: BaseException) -> None:
 
 def record_success(name: str) -> None:
     _failures.pop(name, None)
+    _not_started.discard(name)
+
+
+def forget(prefix: str, reason: str) -> None:
+    """Drop what is known about sources named `prefix…` that failed for
+    `reason`, once that no longer holds."""
+    for name, failure in list(_failures.items()):
+        if name.startswith(prefix) and failure.reason == reason:
+            del _failures[name]
+    _not_started.difference_update([name for name in _not_started if name.startswith(prefix)])
+
+
+def not_started() -> frozenset[str]:
+    return frozenset(_not_started)
 
 
 def failing() -> list[SourceFailure]:

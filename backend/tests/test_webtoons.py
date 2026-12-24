@@ -59,7 +59,7 @@ SEARCH_HTML = """
 <ul class="webtoon_list">
   <li><a href="https://www.webtoons.com/en/action/omniscient-reader/list?title_no=2154"
          class="link _card_item" data-title-no="2154" data-webtoon-type="WEBTOON">
-      <div class="info_text"><strong class="title">Omniscient Reader</strong></div></a></li>
+      <div class="info_text"><strong class="title">Omniscient Reader</strong><div class="author">singNsong</div></div></a></li>
   <li><a href="https://www.webtoons.com/en/canvas/omniscient/list?title_no=7057"
          class="link _card_item" data-title-no="7057" data-webtoon-type="CHALLENGE">
       <div class="info_text"><strong class="title">Omniscient</strong></div></a></li>
@@ -74,6 +74,7 @@ async def test_search_returns_originals_only():
     results = await source.search_series("omniscient")
 
     assert [(r.external_id, r.title) for r in results] == [("2154", "Omniscient Reader")]
+    assert results[0].authors == "singNsong"
     assert results[0].url.endswith("/omniscient-reader/list?title_no=2154")
     await source._client.aclose()
 

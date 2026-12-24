@@ -1,5 +1,8 @@
 import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes } from "react-router-dom";
+import { api } from "./api/client";
+import { setSuwayomiLabels } from "./sources";
 import CommandPalette from "./components/CommandPalette";
 import Sidebar from "./components/Sidebar";
 import Library from "./pages/Library";
@@ -15,6 +18,13 @@ import Issues from "./pages/Issues";
 
 export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // set while rendering, so the pages below already see the names
+  const { data: labels } = useQuery({
+    queryKey: ["source-labels"],
+    queryFn: () => api.get<Record<string, string>>("/sources/labels"),
+    staleTime: Infinity,
+  });
+  if (labels) setSuwayomiLabels(labels);
   return (
     <div className="app">
       <Sidebar onSearch={() => setPaletteOpen(true)} />

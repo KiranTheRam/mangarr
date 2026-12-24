@@ -1,5 +1,6 @@
 """Configured Torznab feeds, including Prowlarr's aggregate endpoint."""
 import json
+import logging
 import re
 from urllib.parse import urlsplit
 
@@ -7,9 +8,14 @@ import httpx
 from lxml import etree
 
 from .. import USER_AGENT
+from ..util import safe_error_reason
 from .base import TorrentIndexer, TorrentRelease
 
+log = logging.getLogger(__name__)
+
 MASK = "••••••••"
+MAX_INDEXERS = 20
+CATEGORIES = r"\d+(,\d+)*"
 
 
 def validate_indexers(value: str) -> str:
@@ -17,8 +23,8 @@ def validate_indexers(value: str) -> str:
         entries = json.loads(value)
     except (ValueError, TypeError) as exc:
         raise ValueError("Torznab indexers must be a JSON list") from exc
-    if not isinstance(entries, list) or len(entries) > 20:
-        raise ValueError("Configure at most 20 Torznab indexers")
+    if not isinstance(entries, list) or len(entries) > MAX_INDEXERS:
+        raise ValueError(f"Configure at most {MAX_INDEXERS} Torznab indexers")
     ids, names = set(), set()
     for item in entries:
         if not isinstance(item, dict) or not all(isinstance(item.get(k), str) for k in ("id", "name", "url", "api_key")):
@@ -34,7 +40,7 @@ def validate_indexers(value: str) -> str:
             raise ValueError("Torznab URL has an invalid port") from exc
         if url.scheme not in {"http", "https"} or not url.hostname or url.username or url.query or url.fragment:
             raise ValueError("Use a Torznab HTTP(S) API URL without credentials or query parameters")
-        if not isinstance(item.get("categories", "7030"), str) or not re.fullmatch(r"\d+(,\d+)*", item.get("categories", "7030")):
+        if not isinstance(item.get("categories", "7030"), str) or not re.fullmatch(CATEGORIES, item.get("categories", "7030")):
             raise ValueError("Torznab categories must be comma-separated numbers")
         if item.get("search_type", "search") not in {"search", "book"}:
             raise ValueError("Torznab search type must be search or book")
@@ -68,15 +74,44 @@ def configured_indexers(values: str) -> list[TorrentIndexer]:
     return [TorznabIndexer(item) for item in json.loads(values) if item.get("enabled", True)]
 
 
+def split_categories(categories: str) -> list[str]:
+    """The category lists to ask for, one request each. Prowlarr answers a
+    parent and its own child in one request like the parent alone, although an
+    indexer can file releases under the child only."""
+    ids = categories.split(",")
+    parents = [c for c in ids if int(c) % 1000 == 0
+               and any(int(o) != int(c) and int(o) // 1000 == int(c) // 1000 for o in ids)]
+    rest = [c for c in ids if c not in parents]
+    return [",".join(part) for part in (rest, parents) if part]
+
+
 class TorznabIndexer(TorrentIndexer):
     def __init__(self, settings: dict):
         self.name = "Torznab / " + settings["name"]
         self.settings = settings
 
     async def search(self, query: str) -> list[TorrentRelease]:
+        releases: dict[tuple, TorrentRelease] = {}
+        failures: list[Exception] = []
+        requests = split_categories(self.settings.get("categories", "7030"))
+        for categories in requests:
+            try:
+                found = await self._search(query, categories)
+            except Exception as exc:
+                failures.append(exc)
+                continue
+            for release in found:
+                releases.setdefault(release.identity, release)
+        if len(failures) == len(requests):
+            raise failures[0]
+        for exc in failures:
+            log.warning("indexer %s answered only part of a search: %s", self.name, safe_error_reason(exc))
+        return list(releases.values())
+
+    async def _search(self, query: str, categories: str) -> list[TorrentRelease]:
         params = {
             "t": self.settings.get("search_type", "search"), "q": query,
-            "apikey": self.settings["api_key"], "cat": self.settings.get("categories", "7030"),
+            "apikey": self.settings["api_key"], "cat": categories,
             "extended": "1", "limit": "100",
         }
         async with httpx.AsyncClient(timeout=30, headers={"User-Agent": USER_AGENT}, follow_redirects=True, trust_env=False) as client:

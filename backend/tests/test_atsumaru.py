@@ -2,6 +2,8 @@ import httpx
 import pytest
 import respx
 
+from mangarr import USER_AGENT
+from mangarr.sources import health
 from mangarr.sources.base import SourceVolume
 from mangarr.automation import select_group_variants
 from mangarr.sources.atsumaru import CDN_URL, SITE_URL, AtsumaruSource
@@ -89,7 +91,7 @@ async def test_search_returns_comics_with_alt_titles_and_skips_novels():
             json={
                 "hits": [
                     {"document": {"id": "RxJM9", "title": "Omniscient Reader", "medium": "Comic",
-                                  "englishTitle": "Omniscient Reader's Viewpoint",
+                                  "authors": ["Sing", "Song"], "englishTitle": "Omniscient Reader's Viewpoint",
                                   "otherNames": ["전지적 독자 시점", "ORV", "Omniscient Reader"]}},
                     {"document": {"id": "xD_v", "title": "Omniscient Reader's Viewpoint", "medium": "Novel"}},
                     {"document": {"id": "gone", "title": "Hidden", "medium": "Comic", "hidden": True}},
@@ -101,6 +103,7 @@ async def test_search_returns_comics_with_alt_titles_and_skips_novels():
     results = await source.search_series("omniscient reader")
 
     assert [(r.external_id, r.title) for r in results] == [("RxJM9", "Omniscient Reader")]
+    assert results[0].authors == "Sing\nSong"
     assert results[0].alt_titles == ["Omniscient Reader's Viewpoint", "전지적 독자 시점", "ORV"]
     assert results[0].url == f"{SITE_URL}/manga/RxJM9"
     assert route.calls.last.request.url.params["q"] == "omniscient reader"
@@ -253,3 +256,28 @@ async def test_reader_order_uses_numeric_indices_and_rejects_broken_sequences():
             ]}})
             with pytest.raises(ValueError, match="Atsumaru page"):
                 await source.get_pages("A|x")
+
+
+@respx.mock
+async def test_api_and_images_use_httpx_default_without_changing_shared_client():
+    search = respx.get(SEARCH_URL).respond(json={"hits": []})
+    image = respx.get(f"{CDN_URL}/page.avif").respond(content=b"image")
+    source = AtsumaruSource()
+    async with source._client, httpx.AsyncClient(headers={"User-Agent": USER_AGENT}) as downloader:
+        await source.search_series("One Piece")
+        await source.download_page(downloader, f"{CDN_URL}/page.avif")
+        assert downloader.headers["User-Agent"] == USER_AGENT
+    for route in (search, image):
+        headers = route.calls.last.request.headers
+        assert headers["User-Agent"] == f"python-httpx/{httpx.__version__}"
+        assert headers["Referer"] == f"{SITE_URL}/"
+
+
+@respx.mock
+async def test_forbidden_reports_http_status_without_assuming_the_cause():
+    respx.get(SEARCH_URL).respond(403)
+    source = AtsumaruSource()
+    async with source._client:
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            await source.search_series("Berserk")
+    assert health.describe(caught.value) == "refused the request (HTTP 403)"

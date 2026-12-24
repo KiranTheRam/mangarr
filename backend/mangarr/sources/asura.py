@@ -74,6 +74,9 @@ class AsuraSource(DirectSource):
                     external_id=slug,
                     title=item.get("title") or "Unknown",
                     alt_titles=alts,
+                    authors="\n".join(name for key in ("author", "artist")
+                                      if isinstance(name := item.get(key), str)),
+                    description=item.get("description") or "",
                     url=f"{SITE_URL}/comics/{slug}",
                 )
             )

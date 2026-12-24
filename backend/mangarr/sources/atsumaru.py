@@ -20,7 +20,6 @@ from urllib.parse import urljoin
 
 import httpx
 
-from .. import USER_AGENT
 from ..util import RateLimiter, rl_request
 from .base import DirectSource, SourceChapter, SourceSeries, SourceVolume, is_volume_release
 
@@ -70,7 +69,6 @@ class AtsumaruSource(DirectSource):
     def __init__(self, client: httpx.AsyncClient | None = None) -> None:
         self._client = client or httpx.AsyncClient(
             headers={
-                "User-Agent": USER_AGENT,
                 "Accept": "application/json",
                 "Referer": f"{SITE_URL}/",
             },
@@ -80,7 +78,9 @@ class AtsumaruSource(DirectSource):
         )
 
     def image_headers(self) -> dict:
-        return {"Referer": f"{SITE_URL}/"}
+        # The shared downloader sets Mangarr's User-Agent. Keep Atsumaru
+        # image requests consistent with the API client's HTTPX default.
+        return {"Referer": f"{SITE_URL}/", "User-Agent": self._client.headers["User-Agent"]}
 
     async def _get(self, path: str, params: dict | None = None) -> dict:
         response = await rl_request(
@@ -119,6 +119,8 @@ class AtsumaruSource(DirectSource):
                     external_id=manga_id,
                     title=title,
                     alt_titles=list(dict.fromkeys(alt_titles)),
+                    authors="\n".join(name for name in doc.get("authors") or [] if isinstance(name, str)),
+                    description=doc.get("synopsis") or "",
                     url=f"{SITE_URL}/manga/{manga_id}",
                 )
             )

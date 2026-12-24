@@ -14,7 +14,7 @@ import type {
 } from "../api/types";
 import { ErrorNotice, Modal, Spinner, chapterLabel, formatBytes } from "./common";
 import { FolderBrowser } from "./FolderBrowser";
-import { sourceLabel } from "../sources";
+import { SUWAYOMI_PREFIX, sourceLabel } from "../sources";
 
 /** Lists the folders a series spans (primary + extras) with add/remove and a
  *  way to change the primary. Supports libraries where a series is split
@@ -226,7 +226,7 @@ export function SourcesModal({
           Search
         </button>
       </div>
-      {search.isError && <div className="error-banner">{(search.error as Error).message}</div>}
+      <ErrorNotice error={search.error} />
       {results && (
         <table className="data-table">
           <tbody>
@@ -235,7 +235,7 @@ export function SourcesModal({
               <tr key={c.external_id}>
                 <td>
                   {c.title}
-                  {(c.source_name === "fanfox" || c.source_name === "toonily") && (
+                  {(c.source_name === "fanfox" || c.source_name === "toonily" || c.source_name.startsWith(SUWAYOMI_PREFIX)) && (
                     <button className="btn sm" style={{ marginLeft: 8 }} onClick={() => setPreview(c)}>Details</button>
                   )}
                 </td>
@@ -259,6 +259,9 @@ export function SourcesModal({
           <ErrorNotice error={details.error} />
           {(details.data?.alt_titles ?? preview.alt_titles).length > 0 && (
             <p>{(details.data?.alt_titles ?? preview.alt_titles).join(" · ")}</p>
+          )}
+          {details.data?.url && (
+            <p><a href={details.data.url} target="_blank" rel="noreferrer">{details.data.url}</a></p>
           )}
           {details.data?.description && <p>{details.data.description}</p>}
         </div>

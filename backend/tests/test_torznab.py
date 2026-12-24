@@ -18,7 +18,7 @@ from mangarr.models import Base, Chapter, Download, DownloadKind, DownloadStatus
 from mangarr.schemas import GrabIn, SeriesUpdateIn
 from mangarr.sources import registry
 from mangarr.sources.queries import search_queries, validate_templates
-from mangarr.sources.torznab import MASK, TorznabIndexer, configured_indexers, mask_indexers, restore_keys, validate_indexers
+from mangarr.sources.torznab import MASK, TorznabIndexer, configured_indexers, mask_indexers, restore_keys, split_categories, validate_indexers
 from mangarr.torrent_selection import select_best_torrent
 from tests.test_torrent_selection import bencode, torrent_with
 
@@ -446,3 +446,54 @@ async def test_rotating_url_redirect_to_failed_magnet_keeps_hash_cooldown(db):
         registry.enabled_torrent_indexers(values), max_size_bytes=2000, min_seeders=1, values=values)
     assert selected.release.magnet == new_url
     assert selected.release.info_hash == HASH
+
+
+@pytest.mark.parametrize("categories, requests", [
+    ("7030,7000", ["7030", "7000"]),
+    ("7000,7030,8000", ["7030,8000", "7000"]),
+    ("7000,7030,7020", ["7030,7020", "7000"]),
+    ("7030,7020", ["7030,7020"]),
+    ("7000,8010", ["7000,8010"]),
+    ("7000,7000", ["7000,7000"]),
+])
+def test_a_parent_category_is_asked_for_apart_from_its_own_children(categories, requests):
+    assert split_categories(categories) == requests
+
+
+def feed(*titles):
+    # like Prowlarr: the details page stays the same, the download link never does
+    return "<rss><channel>" + "".join(
+        f"<item><title>{t}</title><comments>https://tracker/{t}</comments><size>10</size>"
+        f"<link>http://prowlarr:9696/download?link={next(links)}</link></item>" for t in titles) + "</channel></rss>"
+
+
+links = iter(range(1000))
+
+
+@respx.mock
+@pytest.mark.parametrize("comics, books, titles", [
+    (lambda: httpx.Response(200, text=feed("a", "b")), lambda: httpx.Response(200, text=feed("b", "c")), "abc"),
+    (lambda: httpx.Response(500), lambda: httpx.Response(200, text=feed("b")), "b"),
+    (lambda: httpx.Response(200, text=feed("a")), lambda: httpx.Response(500), "a"),
+    (lambda: httpx.Response(500), lambda: httpx.Response(500), None),
+])
+async def test_comics_and_books_are_merged_and_one_may_fail(comics, books, titles):
+    respx.get(INDEXER["url"], params={"cat": "7030"}).mock(return_value=comics())
+    respx.get(INDEXER["url"], params={"cat": "7000"}).mock(return_value=books())
+    indexer = TorznabIndexer({**INDEXER, "categories": "7030,7000"})
+    if titles is None:
+        with pytest.raises(httpx.HTTPStatusError):
+            await indexer.search("x")
+    else:
+        assert [r.title for r in await indexer.search("x")] == list(titles)
+
+
+@respx.mock
+async def test_a_search_lists_a_release_once_although_its_link_changes(db):
+    session, tracked, _ = db
+    respx.get(INDEXER["url"]).mock(side_effect=lambda request: httpx.Response(200, text=feed("Series c001")))
+    tracked.search_templates = "{series}\n{series} manga"
+    await session.commit()
+    found = await search.search_releases(series_id=tracked.id, chapter_id=[], include_direct=False, q=None, session=session)
+    assert [r.title for r in found] == ["Series c001"]
+    assert len(respx.calls) == 2

@@ -1,5 +1,6 @@
 import secrets
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,6 +28,9 @@ class AppConfig(BaseSettings):
     # SQLite write-ahead log. Needs local storage for data_dir; set to false
     # if /config lives on NFS/SMB, where WAL's shared memory file is unreliable.
     sqlite_wal: bool = True
+    # Suwayomi's address while none is saved in the settings. Compose sets it
+    # to its optional container, which may not be running.
+    suwayomi_url: str = ""
 
     @model_validator(mode="after")
     def validate_security(self):
@@ -37,6 +41,10 @@ class AppConfig(BaseSettings):
         for host in self.allowed_hosts:
             if not host or any(c in host for c in "/:*?@#[]\\") or host != host.strip():
                 raise ValueError("MANGARR_ALLOWED_HOSTS must contain exact DNS names without ports or wildcards")
+        if self.suwayomi_url:
+            address = urlsplit(self.suwayomi_url)
+            if address.scheme not in {"http", "https"} or not address.hostname or address.username:
+                raise ValueError("MANGARR_SUWAYOMI_URL must be an http(s) address without credentials")
         return self
 
     @property
