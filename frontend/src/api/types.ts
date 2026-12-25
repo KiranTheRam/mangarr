@@ -43,7 +43,7 @@ export interface SuwayomiSite {
   pkg: string;
   adult: boolean;
   built_in: string;
-  check: { result: "works" | "cloudflare" | "broken" | "unreachable"; detail: string; at: string } | null;
+  check: { result: "works" | "cloudflare" | "flaresolverr" | "broken" | "unreachable"; detail: string; at: string } | null;
   checking: boolean;
   missing: boolean;
   update: boolean;

@@ -449,6 +449,16 @@ async def test_an_outage_is_not_blamed_on_the_site(server):
     assert (await result(server, down=True))[0] == "unreachable"
 
 
+@pytest.mark.parametrize("operation", ["popular", "search", "pages"])
+async def test_a_flaresolverr_failure_ends_the_check_and_is_named(server, operation):
+    # every further try could take FlareSolverr another minute
+    failure = ("eu.kanade.tachiyomi.network.HttpException: HTTP error 500\r\n\r\n"
+               "\tat eu.kanade.tachiyomi.network.interceptor.CFClearance.resolveWithFlareSolver(x.kt:1)")
+    outcome, detail = await result(server, fail={operation: failure})
+    assert outcome == "flaresolverr" and "FlareSolverr failed" in detail
+    assert server.asked.count(operation) == 1
+
+
 async def test_a_check_gives_up_in_time(server, monkeypatch):
     async def hang(source):
         await asyncio.sleep(30)
