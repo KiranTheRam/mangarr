@@ -103,6 +103,9 @@ test("a site says whether it works and what to do", () => {
   const check = (result, detail = "") => ({ check: { result, detail, at } });
   assert.equal(status({}).label, "Works");
   assert.match(status(check("cloudflare")).next, /FlareSolverr/);
+  const solver = status(check("flaresolverr", "is blocked by Cloudflare: Suwayomi could not reach FlareSolverr"));
+  assert.equal(solver.label, "FlareSolverr failed");
+  assert.match(solver.next, /^The site is blocked by Cloudflare: Suwayomi could not reach FlareSolverr\. Look at/);
   assert.match(status(check("broken", "lists no chapters")).next, /^The site lists no chapters\. Check again later/);
   assert.match(status({ ...check("broken", "x"), update: true }).next, /Update its extension/);
   assert.match(status(check("unreachable")).next, /once Suwayomi is running/);

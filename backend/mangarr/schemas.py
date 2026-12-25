@@ -539,7 +539,7 @@ class SuwayomiStoreOut(BaseModel):
 
 
 class SuwayomiCheckOut(BaseModel):
-    result: Literal["works", "cloudflare", "broken", "unreachable"]
+    result: Literal["works", "cloudflare", "flaresolverr", "broken", "unreachable"]
     detail: str = ""
     at: datetime
 

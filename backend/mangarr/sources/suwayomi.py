@@ -46,7 +46,9 @@ SAFE_VERSION = (2, 4, 2373)
 # Every list refresh makes Suwayomi scrape the site. Scheduled passes reuse
 # its stored list for this long; anything the user starts asks the site.
 BACKGROUND_REFRESH_SECONDS = 6 * 3600
-GRAPHQL_TIMEOUT = 60.0
+# FlareSolverr gets 60 seconds by default and Suwayomi waits up to 10 more
+# for it. Giving up sooner would hide what went wrong.
+GRAPHQL_TIMEOUT = 90.0
 CONNECT_TIMEOUT = 5.0
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
@@ -120,6 +122,15 @@ class SuwayomiUnavailable(SuwayomiError, ConnectionError):
     """Worth trying again soon (see util.is_transient_error)."""
 
 
+class SuwayomiFlareSolverrError(SuwayomiUnavailable):
+    """The site is behind Cloudflare's browser check and FlareSolverr, which is
+    set up in Suwayomi, did not get past it. The site itself never answered."""
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(f"the site is blocked by Cloudflare: {problem}",
+                         f"is blocked by Cloudflare: {problem}")
+
+
 class SuwayomiDown(SuwayomiUnavailable):
     """The server itself does not answer, so no source behind it can."""
 
@@ -137,7 +148,30 @@ _HTTP_STATUS = re.compile(r"\bHTTP(?: error)?\s*:?\s*(\d{3})\b", re.I)
 _TIMEOUT = re.compile(r"time[d ]*\s*out|timeout|unable to resolve host|failed to connect|connection reset", re.I)
 
 
-def _extension_error(message: str) -> SuwayomiError:
+# FlareSolverr reports its own failures, timeouts included, as HTTP 500, which
+# reads like an answer from the site. In the stack trace, these names of
+# Suwayomi's functions appear only if FlareSolverr was asked and failed.
+_FLARESOLVERR_TRACE = re.compile(r"resolveWithFlareSolver|CloudflareBypassException")
+# Page requests fail with the message alone. Suwayomi wraps only FlareSolverr's
+# status this way; a site's own is not passed on.
+_FLARESOLVERR_PAGE = re.compile(
+    r"CloudflareBypassException|network\.HttpException: HTTP error|failed to connect to flaresolverr", re.I)
+_NO_CONNECTION = re.compile(r"failed to connect|ConnectException|UnknownHostException|NoRouteToHostException", re.I)
+
+
+def _flaresolverr_error(text: str) -> SuwayomiFlareSolverrError:
+    # only the exceptions: any stack frame may be in a class like AsyncTimeout
+    text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("at "))
+    if _NO_CONNECTION.search(text):
+        return SuwayomiFlareSolverrError("Suwayomi could not reach FlareSolverr")
+    if "CloudflareBypassException" not in text and not _HTTP_STATUS.search(text) and _TIMEOUT.search(text):
+        return SuwayomiFlareSolverrError("FlareSolverr took too long to answer")
+    return SuwayomiFlareSolverrError("FlareSolverr failed or timed out trying to get past it")
+
+
+def _extension_error(message: str, trace: str = "") -> SuwayomiError:
+    if _FLARESOLVERR_TRACE.search(trace):
+        return _flaresolverr_error(trace)
     if "cloudflare" in message.lower():
         return SuwayomiBlocked("the site is blocked by Cloudflare")
     # Expose only fixed diagnostics. The full extension message can contain
@@ -275,12 +309,15 @@ class SuwayomiClient:
         return body
 
     @staticmethod
-    def _error(body: dict) -> str:
+    def _error_text(body: dict) -> str:
+        """The first error: its message, then a stack trace."""
         errors = body.get("errors") or []
         first = errors[0] if errors and isinstance(errors[0], dict) else {}
-        # the rest of the message is a stack trace
-        lines = str(first.get("message") or "").strip().splitlines()
-        return lines[0].strip() if lines else ("error" if errors else "")
+        return str(first.get("message") or "").strip() or ("error" if errors else "")
+
+    def _error(self, body: dict) -> str:
+        text = self._error_text(body)
+        return text.splitlines()[0].strip() if text else ""
 
     def _unauthorized(self, body: dict) -> bool:
         # ui_login reports a missing or expired token as an error in a 200
@@ -297,7 +334,7 @@ class SuwayomiClient:
         # a failed refresh returns the stored chapters next to its error;
         # those are not an answer from the site
         if message := self._error(body):
-            raise _extension_error(message)
+            raise _extension_error(message, self._error_text(body))
         data = body.get("data")
         if not isinstance(data, dict):
             raise SuwayomiError("Suwayomi returned an unexpected response")
@@ -314,6 +351,8 @@ class SuwayomiClient:
             response = await client.get(url, headers=headers, auth=auth, follow_redirects=False)
         if _login_rejected(response):
             raise SuwayomiAuthError("Suwayomi rejected the login")
+        if response.status_code == 500 and _FLARESOLVERR_PAGE.search(message := response.text[:2000]):
+            raise _flaresolverr_error(message)
         response.raise_for_status()
         return response.content
 

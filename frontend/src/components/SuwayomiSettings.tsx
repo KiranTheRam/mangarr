@@ -165,6 +165,8 @@ export function siteStatus(site: SuwayomiSite): { label: string; color: string; 
       return { label: "Works", color: "green", next: checked };
     case "cloudflare":
       return { label: "Blocked by Cloudflare", color: "orange", next: `Set up FlareSolverr in Suwayomi, then check again. ${checked}` };
+    case "flaresolverr":
+      return { label: "FlareSolverr failed", color: "orange", next: `The site ${site.check.detail}. Look at FlareSolverr's log, then check again. ${checked}` };
     case "unreachable":
       return { label: "Suwayomi did not answer", color: "orange", next: `Check again once Suwayomi is running. ${checked}` };
     default: {

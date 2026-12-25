@@ -31,7 +31,7 @@ from ..models import utcnow
 from . import health, suwayomi
 from .suwayomi import (
     MAX_SOURCES, PREFIX, SuwayomiAuthError, SuwayomiBlocked, SuwayomiClient, SuwayomiDown,
-    SuwayomiError, SuwayomiNotStarted, SuwayomiSource,
+    SuwayomiError, SuwayomiFlareSolverrError, SuwayomiNotStarted, SuwayomiSource,
 )
 
 log = logging.getLogger(__name__)
@@ -41,7 +41,8 @@ PAGE_SIZE = 10
 CATALOG_SECONDS = 3600
 CATALOG_WAIT_SECONDS = 8
 # A check gives up after this long, or after this many series and chapters.
-CHECK_SECONDS = 55
+# Long enough to hear from Suwayomi that FlareSolverr failed.
+CHECK_SECONDS = suwayomi.GRAPHQL_TIMEOUT
 CHECK_SERIES = 3
 CHECK_CHAPTERS = 3
 
@@ -397,7 +398,7 @@ _checks: dict[str, asyncio.Task] = {}
 
 
 def start_check(source_id: str) -> None:
-    """Check a site in the background. It can take a minute, which is too long
+    """Check a site in the background. It can take over a minute, which is too long
     to keep a request open; the overview tells when it is done."""
     if source_id in _checks:
         return
@@ -434,7 +435,7 @@ async def _check_and_save(source_id: str) -> None:
 
 async def check_site(source: SuwayomiSource) -> tuple[str, str]:
     """Read one page the way a download would. Returns the result (works,
-    cloudflare, broken or unreachable) and a reason fit for the UI."""
+    cloudflare, flaresolverr, broken or unreachable) and a reason fit for the UI."""
     try:
         async with asyncio.timeout(CHECK_SECONDS):
             await _read_a_page(source)
@@ -442,6 +443,8 @@ async def check_site(source: SuwayomiSource) -> tuple[str, str]:
         return "broken", "took too long to answer"
     except SuwayomiBlocked:
         return "cloudflare", ""
+    except SuwayomiFlareSolverrError as exc:
+        return "flaresolverr", exc.public_reason
     except (SuwayomiDown, SuwayomiAuthError) as exc:
         return "unreachable", exc.public_reason
     except Exception as exc:
@@ -460,13 +463,13 @@ async def _read_a_page(source: SuwayomiSource) -> None:
     for popular in (await source.popular_series())[:CHECK_SERIES]:
         try:
             pages = await _find_pages(source, popular)
-        except (SuwayomiDown, SuwayomiAuthError, SuwayomiBlocked):
+        except (SuwayomiDown, SuwayomiAuthError, SuwayomiBlocked, SuwayomiFlareSolverrError):
             raise
         except SuwayomiError as exc:
             problem = exc
             continue
         # one page is enough, and all that is ever fetched
-        async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+        async with httpx.AsyncClient(timeout=CHECK_SECONDS, trust_env=False) as client:
             page = await source.download_page(client, pages[0])
         if not guess_extension(page, ""):
             raise _unreadable("sent a page that is not an image")
@@ -488,7 +491,7 @@ async def _find_pages(source: SuwayomiSource, popular) -> list[str]:
         try:
             if pages := await source.get_pages(chapters[index].external_id):
                 return pages
-        except (SuwayomiDown, SuwayomiAuthError, SuwayomiBlocked):
+        except (SuwayomiDown, SuwayomiAuthError, SuwayomiBlocked, SuwayomiFlareSolverrError):
             raise
         except SuwayomiError as exc:
             problem = exc

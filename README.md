@@ -631,6 +631,7 @@ looks for it there. Your sites are listed with the result:
 | ------ | ---------- |
 | Works | Nothing. The site is at the end of the **Sources** list, where you can move it up. |
 | Blocked by Cloudflare | Set up FlareSolverr in Suwayomi, then select **Check again**. |
+| FlareSolverr failed | FlareSolverr is set up, but did not answer or could not get past Cloudflare. Look at its log, then select **Check again**. |
 | Broken | Update its extension if an update is shown, check again later, or use another site. |
 | Suwayomi did not answer | Check that the container is running, then select **Check again**. |
 

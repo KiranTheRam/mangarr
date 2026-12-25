@@ -244,6 +244,57 @@ def test_extension_failures_are_classified_without_leaking_their_text(message, t
     assert "secret" not in str(caught.value)
 
 
+WRAPPED = "eu.kanade.tachiyomi.network.HttpException: HTTP error 500"
+BYPASS = "eu.kanade.tachiyomi.network.interceptor.CFClearance$CloudflareBypassException"
+CF = "eu.kanade.tachiyomi.network.interceptor"
+# every request passes the interceptor, also those that never need FlareSolverr
+INTERCEPTED = f"\tat {CF}.CloudflareInterceptor.intercept(CloudflareInterceptor.kt:52)"
+ASKED = f"\tat {CF}.CFClearance.resolveWithFlareSolver(CloudflareInterceptor.kt:361)"
+FAILED = "FlareSolverr failed or timed out trying to get past it"
+
+
+@pytest.mark.parametrize("message, trace, reason", [
+    (WRAPPED, f"Caused by: {WRAPPED[:-16]}: HTTP error 500\n{ASKED}", FAILED),
+    (BYPASS, f"Caused by: {BYPASS}", FAILED),
+    ("java.io.IOException: unexpected end of stream",
+     f"Caused by: java.io.EOFException\n\tat okio.AsyncTimeout$source$1.read(AsyncTimeout.kt:125)\n{ASKED}", FAILED),
+    ("java.io.IOException: timeout", f"Caused by: java.net.SocketTimeoutException: timeout\n{ASKED}",
+     "FlareSolverr took too long to answer"),
+    ("java.io.IOException: Failed to connect to solver/10.0.0.9:8191",
+     f"Caused by: java.net.ConnectException: Connection refused\n{ASKED}", "Suwayomi could not reach FlareSolverr"),
+    ("java.io.IOException: solver: Name or service not known",
+     f"Caused by: java.net.UnknownHostException: solver\n{ASKED}", "Suwayomi could not reach FlareSolverr"),
+])
+def test_a_flaresolverr_failure_is_not_blamed_on_the_site(message, trace, reason):
+    server = Server([chapter(1, "Chapter 1", 1.0)])
+    server.errors["fetchMangaAndChapters"] = f"{message}\r\n\r\njava.io.IOException: {message}\n{INTERCEPTED}\n{trace}"
+    with pytest.raises(suwayomi.SuwayomiFlareSolverrError) as caught:
+        run(server, lambda: source().list_chapters("/m"))
+    assert is_transient_error(caught.value)
+    assert health.describe(caught.value) == f"is blocked by Cloudflare: {reason}"
+    assert reason in str(caught.value) and "solver/" not in str(caught.value)
+
+
+@pytest.mark.parametrize("message, reason", [
+    ("HTTP error 500", "answered Suwayomi with HTTP 500"),
+    ("timeout", "could not be reached by Suwayomi"),
+])
+def test_a_sites_own_failure_is_not_blamed_on_flaresolverr(message, reason):
+    server = Server([chapter(1, "Chapter 1", 1.0)])
+    server.errors["fetchMangaAndChapters"] = f"{message}\r\n\r\njava.io.IOException: {message}\n{INTERCEPTED}"
+    with pytest.raises(suwayomi.SuwayomiUnavailable) as caught:
+        run(server, lambda: source().list_chapters("/m"))
+    assert health.describe(caught.value) == reason
+
+
+def test_suwayomi_gets_longer_than_flaresolverr_to_answer():
+    # FlareSolverr's 60 seconds plus the 10 Suwayomi adds
+    with respx.mock:
+        route = respx.post(f"{URL}/api/graphql").mock(side_effect=Server())
+        asyncio.run(source().search_series("x"))
+    assert route.calls.last.request.extensions["timeout"]["read"] == 90
+
+
 def test_an_unreachable_server_is_transient():
     with respx.mock:
         respx.post(f"{URL}/api/graphql").mock(side_effect=httpx.ConnectError("no"))
@@ -321,6 +372,21 @@ def test_page_redirects_are_refused():
     elsewhere = httpx.Response(302, headers={"Location": "http://other.example/x"})
     with pytest.raises(httpx.HTTPStatusError):
         download(Server([chapter(5, "Chapter 1", 1.0)]), response=elsewhere)
+
+
+@pytest.mark.parametrize("body, reason", [
+    (WRAPPED, FAILED), (BYPASS, FAILED),
+    ("java.io.IOException: Failed to connect to flaresolverr/172.18.0.4:8191",
+     "Suwayomi could not reach FlareSolverr"),
+])
+def test_a_page_flaresolverr_could_not_open_says_so(body, reason):
+    with pytest.raises(suwayomi.SuwayomiFlareSolverrError, match=reason):
+        download(Server([chapter(5, "Chapter 1", 1.0)]), response=httpx.Response(500, text=body))
+
+
+def test_other_page_failures_keep_their_status():
+    with pytest.raises(httpx.HTTPStatusError):
+        download(Server([chapter(5, "Chapter 1", 1.0)]), response=httpx.Response(500, text="Server Error"))
 
 
 def test_a_base_path_is_kept_and_other_page_addresses_are_refused():
